@@ -451,3 +451,9 @@ input:not([type=range]):not([type=radio]):not([type=checkbox]), select, textarea
 
 .num-unit.pd-in input { padding-right: 66px !important; }
 .num-unit.pd-in i { right: 10px; }
+
+.src-seg { max-width: 300px; margin: 6px auto 10px; }
+.src-seg button { font-size: 15px; padding: 7px 4px; color: var(--muted); }
+.src-seg button.on { color: var(--text); }
+.src-seg { background: var(--card); border: 1px solid var(--line, rgba(127,127,127,.25)); }
+.src-seg button.on { background: var(--accent); color: var(--accent-ink); }

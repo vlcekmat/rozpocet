@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.25.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.26.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -679,11 +679,13 @@ function renderAdd() {
   const cc = $('#cur-chip'); cc.textContent = cur; cc.classList.toggle('on', cur !== 'CZK');
   $('#amount .cur').textContent = cur === 'CZK' ? 'Kč' : cur;
   updateConv();
-  const src = $('#src-chip');
   const ecur = S.settings.cur || 'CZK';
   if (entry.src === 'fx' && !S.fxCash[ecur]) entry.src = 'main';
-  src.textContent = entry.src === 'cash' ? 'Hotově' : entry.src === 'fx' ? 'Hotově ' + ecur : 'Z účtu';
-  src.classList.toggle('on', entry.src !== 'main');
+  const opts = [['main', 'Z účtu'], ['cash', 'Hotově'], ...(S.fxCash[ecur] && ecur !== 'CZK' ? [['fx', 'Hotově ' + ecur]] : [])];
+  const seg = $('#src-seg');
+  seg.style.gridTemplateColumns = `repeat(${opts.length}, 1fr)`;
+  seg.innerHTML = opts.map(([v, t]) => `<button type="button" role="radio" aria-checked="${entry.src === v}" class="${entry.src === v ? 'on' : ''}" data-src="${v}">${t}</button>`).join('');
+  seg.querySelectorAll('[data-src]').forEach(b => b.onclick = () => { entry.src = b.dataset.src; renderAdd(); });
 
   // dnešní limit pro všechny proměnlivé kategorie dohromady
   const daily = activeCats().map(c => dailyLeft(c, st)).filter(v => v !== null);
@@ -1513,8 +1515,9 @@ function openExpenseSheet(id) {
     <div class="two">${moneyField('Částka', 'amount', x.orig ? x.orig.amount : x.amount, x.orig ? x.orig.cur : 'CZK')}
     <label>Datum<input name="date" type="date" value="${x.date}"></label></div>
     ${x.orig ? `<p class="small muted" style="margin:0">= ${kcx(x.amount)} podle kurzu ${x.orig.rate.toLocaleString('cs-CZ')} ze dne ${fmtDate(x.orig.rateDate || x.date)}. Když změníš částku nebo měnu, přepočítá se aktuálním kurzem.</p>` : ''}
-    <div class="two"><label>Kategorie<select name="cat">${catOptions(x.catId)}</select></label>
-    <label>Placeno<select name="src"><option value="main">Z účtu</option><option value="cash" ${x.src === 'cash' ? 'selected' : ''}>Hotově</option>${x.orig && (S.fxCash[x.orig.cur] || x.src === 'fx') ? `<option value="fx" ${x.src === 'fx' ? 'selected' : ''}>Hotově ${x.orig.cur}</option>` : ''}</select></label></div>`,
+    <label>Kategorie<select name="cat">${catOptions(x.catId)}</select></label>
+    <label>Placeno</label>
+    <div class="type-pick">${[['main', 'Z účtu'], ['cash', 'Hotově'], ...(x.orig && (S.fxCash[x.orig.cur] || x.src === 'fx') ? [['fx', 'Hotově ' + x.orig.cur]] : [])].map(([v, t]) => `<label><input type="radio" name="src" value="${v}" ${(x.src || 'main') === v ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>`,
   async fd => {
     if (fd.get('src') === 'cash' || fd.get('src') === 'fx') x.src = fd.get('src'); else delete x.src;
     const newAmt = parseFloat(String(fd.get('amount')).replace(/\s/g, '').replace(',', '.')), newCur = fd.get('amountCur');
@@ -1981,10 +1984,6 @@ $$('#keypad button').forEach(b => b.addEventListener('click', () => keypadPress(
 $$('[data-period]').forEach(b => b.onclick = () => { viewOffset = Math.min(0, viewOffset + +b.dataset.period); render(); });
 $('#open-settings').onclick = openSettings;
 $('#cur-chip').onclick = openCurrencySheet;
-$('#src-chip').onclick = () => {
-  const fx = !!S.fxCash[S.settings.cur || 'CZK'];
-  entry.src = entry.src === 'main' ? 'cash' : entry.src === 'cash' && fx ? 'fx' : 'main'; renderAdd();
-};
 $('#date-chip').onclick = () => {
   const i = $('#date-input');
   i.value = entry.date || todayISO(); i.max = todayISO();
