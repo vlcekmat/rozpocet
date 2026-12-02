@@ -13,7 +13,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png?v=2">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=2">
-  <link rel="stylesheet" href="style.css?v=1.7.0">
+  <link rel="stylesheet" href="style.css?v=1.8.0">
 </head>
 <body>
   <div class="status-shade"></div>
@@ -25,7 +25,7 @@
         <input id="date-input" type="date" class="visually-hidden" tabindex="-1">
         <div id="today-left" class="muted small"></div>
       </div>
-      <div id="amount" class="amount" aria-live="polite"><span id="amount-num">0</span> <span class="cur">Kč</span></div>
+      <div class="amount-wrap"><div id="amount" class="amount" aria-live="polite"><span id="amount-num">0</span> <span class="cur">Kč</span></div><button type="button" id="amount-clear" class="amount-clear" hidden>Vymazat</button></div>
       <div id="conv" class="conv small muted"></div>
       <input id="desc" class="desc" type="text" placeholder="Popis (nepovinné)" autocomplete="off" enterkeyhint="done">
       <div id="due"></div>
@@ -92,6 +92,6 @@
   <dialog id="sheet" class="sheet"><form method="dialog" id="sheet-form"></form></dialog>
 
   <div id="update-bar" class="update-bar" hidden></div>
-  <script src="app.js?v=1.7.0"></script>
+  <script src="app.js?v=1.8.0"></script>
 </body>
 </html>

@@ -161,9 +161,9 @@ input, select { font: inherit; color: inherit; }
 .seg button.on { background: var(--card); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
 .plan-row { display: grid; grid-template-columns: 34px 1fr 110px; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
 .plan-row:first-of-type { border-top: 0; }
-.plan-row .em { font-size: 22px; text-align: center; background: none; border: 0; padding: 0; }
-.plan-row .nm { font-weight: 600; background: none; border: 0; text-align: left; padding: 0; }
-.plan-row .sub { font-size: 12px; color: var(--muted); font-weight: 400; }
+.plan-row .em, .sl-head .em { font-size: 22px; text-align: center; background: none; border: 0; padding: 0; }
+.plan-row .nm, .sl-head .nm { font-weight: 600; background: none; border: 0; text-align: left; padding: 0; }
+.plan-row .sub, .sl-head .sub { font-size: 12px; color: var(--muted); font-weight: 400; }
 .num {
   width: 100%; text-align: right; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px;
   background: var(--bg); font-variant-numeric: tabular-nums;
@@ -299,3 +299,40 @@ html { background: var(--bg); }
 .due-btn .when { font-size: 11px; color: var(--muted); margin-left: 4px; }
 #due .due-btn.late { border-color: var(--warn); }
 .due-btn.late .when { color: var(--warn); font-weight: 600; }
+
+/* ---------- vymazání kalkulačky ---------- */
+.amount-wrap { position: relative; }
+.amount-clear { position: absolute; right: 0; top: 50%; transform: translateY(-50%); border: 1px solid var(--line); background: var(--card);
+  color: var(--muted); border-radius: 99px; padding: 6px 12px; font-size: 13px; font-weight: 600; }
+.amount-clear:active { background: var(--accent-soft); }
+
+/* ---------- posuvníky ---------- */
+.sl-row { padding: 10px 0 4px; border-top: 1px solid var(--line); }
+.sl-row:first-of-type { border-top: 0; }
+.sl-head { display: grid; grid-template-columns: 1fr 118px; align-items: center; gap: 8px; }
+.sl-head.cat-head { grid-template-columns: 34px 1fr 104px; }
+.sl-head .nm { text-align: left; border: 0; background: none; padding: 0; color: var(--ink); font: inherit; }
+.slider { -webkit-appearance: none; appearance: none; width: 100%; height: 34px; margin: 2px 0 0; background: transparent; --c: var(--accent); touch-action: pan-y; }
+.slider::-webkit-slider-runnable-track { height: 6px; border-radius: 99px;
+  background: linear-gradient(to right, var(--c) 0 var(--p), var(--line) var(--p) 100%); }
+.slider::-moz-range-track { height: 6px; border-radius: 99px; background: var(--line); }
+.slider::-moz-range-progress { height: 6px; border-radius: 99px; background: var(--c); }
+.slider::-webkit-slider-thumb { -webkit-appearance: none; width: 28px; height: 28px; margin-top: -11px; border-radius: 50%;
+  background: #fff; border: 0; box-shadow: 0 1px 4px rgba(0,0,0,.3), 0 0 0 1px rgba(0,0,0,.06); }
+.slider::-moz-range-thumb { width: 28px; height: 28px; border-radius: 50%; background: #fff; border: 0; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
+.date-pick { display: flex; flex-direction: column; font-size: 11px; color: var(--muted); gap: 2px; }
+.date-pick input { border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 10px; padding: 6px 8px; font: inherit; font-size: 14px; }
+
+/* rozdělení příjmu */
+.alloc { display: flex; gap: 2px; height: 12px; border-radius: 99px; overflow: hidden; background: var(--line); }
+.alloc i { display: block; min-width: 0; flex-basis: 0; }
+.alloc i.rest { background: var(--line); }
+
+/* výběr typu kategorie */
+.type-pick { display: flex; flex-wrap: wrap; gap: 6px; }
+.type-pick label { flex-direction: row; }
+.type-pick input { position: absolute; opacity: 0; pointer-events: none; }
+.type-pick span { display: inline-block; border: 1px solid var(--line); border-radius: 99px; padding: 7px 12px; font-size: 14px; color: var(--ink); background: var(--bg); }
+.type-pick input:checked + span { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+
+.sheet input.slider { border: 0; background: transparent; padding: 0; height: 34px; }

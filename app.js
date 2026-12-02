@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.7.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.8.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -563,6 +563,7 @@ function renderAdd() {
   const p = period(0);
   const st = stats(p);
   $('#amount-num').textContent = entry.amount ? entry.amount.replace('.', ',') : '0';
+  syncClear();
   const d = entry.date || todayISO();
   const chip = $('#date-chip');
   chip.textContent = d === todayISO() ? 'Dnes' : fmtDay(d);
@@ -688,6 +689,27 @@ function addExpense(money, catId, desc) {
   render();
 }
 
+/* ---------- posuvníky ---------- */
+const niceMax = v => { const st = v <= 2000 ? 500 : v <= 20000 ? 1000 : 5000; return Math.max(st, Math.ceil(v / st) * st); };
+const slStep = max => max > 40000 ? 500 : max > 10000 ? 100 : 50;
+function slider(attrs, value, max, min = 0, step = slStep(max)) {
+  const v = Math.min(max, Math.max(min, value || 0));
+  return `<input type="range" class="slider" ${attrs} min="${min}" max="${max}" step="${step}" value="${v}" style="--p:${((v - min) / (max - min || 1)) * 100}%">`;
+}
+function slFill(el) { el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min || 1)) * 100 + '%'); }
+/* oninput = živý náhled, onchange (puštění jezdce) = uložit */
+function bindSlider(el, onInput, onCommit) {
+  el.addEventListener('input', () => { slFill(el); onInput(+el.value); });
+  el.addEventListener('change', () => onCommit(+el.value));
+}
+const fmtNum = n => String(Math.round(n * 100) / 100).replace('.', ',');
+
+function clearEntry() {
+  entry.amount = ''; $('#desc').value = '';
+  $('#amount-num').textContent = '0'; updateConv(); syncClear();
+}
+function syncClear() { $('#amount-clear').hidden = !entry.amount && !$('#desc').value; }
+
 function keypadPress(k) {
   let a = entry.amount;
   if (k === 'back') a = a.slice(0, -1);
@@ -700,7 +722,7 @@ function keypadPress(k) {
   }
   entry.amount = a;
   $('#amount-num').textContent = a || '0';
-  updateConv();
+  updateConv(); syncClear();
 }
 
 /* ---------- OVERVIEW ---------- */
@@ -828,14 +850,16 @@ function renderPlan() {
     <div class="card">
       <h2>Stav peněz</h2>
       <p class="small muted" style="margin:0 0 6px">Zadej, kolik máš teď na účtech a v hotovosti. Každý další zapsaný výdaj, přesun i spoření se započítá automaticky. Když se stav rozejde se skutečností, prostě ho přepiš.</p>
-      ${['main', 'cash', 'savings'].map(k => { const o = accObj(k), b = balanceOf(k); return `<div class="plan-row" style="grid-template-columns:1fr 130px"><span class="nm">${ACC_NAMES[k]}<div class="sub">${o.balance != null ? 'opraveno ' + fmtDay(o.setDate).toLowerCase() : 'nezadáno'}</div></span>
-        <input class="num" inputmode="decimal" data-bal="${k}" value="${b == null ? '' : Math.round(b * 100) / 100}" placeholder="Kč"></div>`; }).join('')}
+      ${['main', 'cash', 'savings'].map(k => { const o = accObj(k), b = balanceOf(k); const mx = niceMax(Math.max(k === 'cash' ? 10000 : k === 'main' ? 50000 : 100000, (b || 0) * 1.5)); return `<div class="sl-row">
+        <div class="sl-head"><span class="nm">${ACC_NAMES[k]}<div class="sub">${o.balance != null ? 'opraveno ' + fmtDay(o.setDate).toLowerCase() : 'nezadáno'}</div></span>
+        <input class="num" inputmode="decimal" data-bal="${k}" value="${b == null ? '' : fmtNum(b)}" placeholder="Kč"></div>
+        ${slider(`data-bal-sl="${k}" aria-label="${ACC_NAMES[k]}"`, Math.max(0, b || 0), mx)}</div>`; }).join('')}
       <div class="btn-row"><button type="button" class="btn ghost" id="tr-atm">Výběr hotovosti</button><button type="button" class="btn ghost" id="tr-any">Přesun mezi účty</button></div>
       <h2 style="margin-top:12px">Musí to vystačit</h2>
-      <div class="plan-row" style="grid-template-columns:1fr 130px"><span class="nm">Musí vystačit (dní)<div class="sub">${a.endDate ? 'do ' + fmtDate(a.endDate) + ' včetně' : 'např. do výplaty'}</div></span>
-        <input class="num" inputmode="numeric" id="acc-days" value="${daysVal}" placeholder="dní"></div>
-      <div class="plan-row" style="grid-template-columns:1fr 130px"><span class="nm">nebo do data</span>
-        <input class="num" type="date" id="acc-end" value="${a.endDate || ''}"></div>
+      <div class="sl-row">
+        <div class="sl-head"><span class="nm"><b id="days-lbl">${daysVal ? daysTxt(daysVal) : 'Nenastaveno'}</b><div class="sub" id="days-sub">${a.endDate ? 'do ' + fmtDate(a.endDate) + ' včetně' : 'posuň jezdcem, např. do výplaty'}</div></span>
+        <label class="date-pick">Datum<input type="date" id="acc-end" value="${a.endDate || ''}"></label></div>
+        ${slider('id="acc-days-sl" aria-label="Počet dní"', daysVal || (dayDiff(todayISO(), p.end) + 1), Math.max(62, daysVal || 0), 1, 1)}</div>
       <h2 style="margin-top:12px">Očekávané výdaje</h2>
       ${S.expected.length ? S.expected.map(x => `<div class="plan-row" style="grid-template-columns:1fr auto auto">
         <button type="button" class="nm" data-exp-edit="${x.id}">${esc(x.desc)}<div class="sub">${x.date ? fmtDate(x.date) + ' · ' : ''}${x.orig ? origTxt(x.orig) + ' ≈ ' : ''}${kc(expAmount(x))}</div></button>
@@ -844,7 +868,7 @@ function renderPlan() {
         : '<p class="small muted" style="margin:0">Nájem, předplatné, dárek… cokoli, co tě ještě čeká, než přijdou další peníze.</p>'}
       <div class="btn-row"><button type="button" class="btn ghost" id="exp-add">Přidat očekávaný výdaj</button></div>
       ${acc ? `<div class="row" style="margin-top:12px"><span>Účet + hotovost ${kc(acc.current)} − očekávané ${kc(acc.expected)}</span></div>
-        <div class="row"><b>Na den${acc.daysLeft ? ` (${acc.daysLeft} dní)` : ''}</b><b class="${acc.perDay < 0 ? 'bad' : 'good'}">${kc(acc.perDay)}</b></div>
+        <div class="row"><b>Můžeš utratit za den</b><b id="acc-perday" class="${acc.perDay < 0 ? 'bad' : 'good'}">${kc(acc.perDay)}</b></div>
         <div class="btn-row"><button type="button" class="btn" id="replan">Přeplánovat rozpočet podle stavu účtu</button></div>
         <p class="small muted" style="margin:6px 0 0">Děje se samo, když změníš stav účtu, hotovosti nebo počet dní.</p>` : ''}
     </div>
@@ -855,6 +879,7 @@ function renderPlan() {
         <span class="nm">Příjem tento měsíc<div class="sub">${inc.manual ? 'nastaveno ručně' : 'podle pravidelného příjmu'}</div></span>
         <input class="num" inputmode="decimal" id="period-inc" value="${inc.base}">
       </div>
+      ${slider('id="period-inc-sl" aria-label="Příjem tento měsíc"', inc.base, niceMax(Math.max(40000, inc.base * 1.5)), 0, 500)}
       ${inc.manual ? `<button type="button" class="chip" id="period-inc-reset">Vrátit na pravidelný (${kc(recurringIncome())})</button>` : ''}
       ${inc.extra ? `<div class="row small muted" style="padding-top:6px"><span>+ jednorázové příjmy v tomto období</span><span>${kc(inc.extra)}</span></div>` : ''}
       <div class="row" style="margin-top:10px"><b>K rozdělení</b><b>${kc(inc.total)}</b></div>
@@ -882,14 +907,18 @@ function renderPlan() {
     </div>
 
     <div class="card">
-      <div class="row"><h2>Kategorie</h2><span class="small ${rest < 0 ? 'bad' : 'muted'}">${rest >= 0 ? 'nerozděleno ' : 'přes příjem o '}${kc(Math.abs(rest))}</span></div>
-      ${sorted.map(c => `<div class="plan-row">
-        <button type="button" class="em" data-edit-cat="${c.id}">${badge(c)}</button>
-        <button type="button" class="nm" data-edit-cat="${c.id}">${esc(c.name)}<div class="sub">${esc(c.type)}${c.note ? ' · ' + esc(c.note) : ''}</div></button>
-        <input class="num" inputmode="decimal" data-plan="${c.id}" value="${c.plan}">
+      <div class="row"><h2>Rozpočet kategorií</h2><span id="rest-lbl" class="small ${rest < 0 ? 'bad' : 'muted'}">${restTxt(rest)}</span></div>
+      <div class="alloc" id="alloc">${sorted.map(c => `<i data-seg="${c.id}" style="flex-grow:${c.plan};background:${colorOf(c)}"></i>`).join('')}<i class="rest" style="flex-grow:${Math.max(0, rest)}"></i></div>
+      <p class="small muted" style="margin:6px 0 2px">Posuň jezdcem, nebo ťukni na částku a napiš ji přesně. Ťuknutím na název kategorii upravíš.</p>
+      ${sorted.map(c => `<div class="sl-row">
+        <div class="sl-head cat-head">
+          <button type="button" class="em" data-edit-cat="${c.id}">${badge(c)}</button>
+          <button type="button" class="nm" data-edit-cat="${c.id}">${esc(c.name)}<div class="sub">${esc(c.type)}${c.note ? ' · ' + esc(c.note) : ''}</div></button>
+          <input class="num" inputmode="decimal" data-plan="${c.id}" value="${c.plan}"></div>
+        ${slider(`data-plan-sl="${c.id}" data-c="${colorOf(c)}" aria-label="${esc(c.name)}"`, c.plan, niceMax(Math.max(inc.total, c.plan)))}
       </div>`).join('')}
       <div class="btn-row">
-        <button type="button" class="btn ghost" id="add-cat">Přidat kategorii</button>
+        <button type="button" class="btn ghost" id="add-cat">Nová kategorie</button>
         ${rest !== 0 && cats.some(c => c.type === 'Spoření') ? `<button type="button" class="btn ghost" id="rest-save">${rest > 0 ? 'Zbytek do spoření' : 'Srovnat spořením'}</button>` : ''}
       </div>
     </div>
@@ -910,11 +939,25 @@ function renderPlan() {
   });
   $('#tr-atm').onclick = () => openTransferSheet('main', 'cash');
   $('#tr-any').onclick = () => openTransferSheet('main', 'savings');
-  $('#acc-days').onchange = e => {
-    const n = parseInt(e.target.value);
-    if (n > 0) { const d = new Date(); d.setDate(d.getDate() + n - 1); S.account.endDate = iso(d); } else S.account.endDate = null;
-    save(); const r = replanFromAccount(); renderPlan(); replanToast(r);
+  const endFor = n => { const d = new Date(); d.setDate(d.getDate() + n - 1); return iso(d); };
+  const perDayEl = $('#acc-perday');
+  const previewPerDay = (cur, end) => {
+    if (!perDayEl || !acc) return;
+    const n = dayDiff(todayISO(), end) + 1;
+    const exp = S.expected.filter(x => !x.date || x.date <= end).reduce((t, x) => t + expAmount(x), 0);
+    const v = (cur - exp) / Math.max(1, n);
+    perDayEl.textContent = kc(v); perDayEl.className = v < 0 ? 'bad' : 'good';
   };
+  bindSlider($('#acc-days-sl'), n => {
+    const end = endFor(n);
+    $('#days-lbl').textContent = daysTxt(n); $('#days-sub').textContent = 'do ' + fmtDate(end) + ' včetně';
+    previewPerDay(acc ? acc.current : 0, end);
+  }, n => { S.account.endDate = endFor(n); save(); const r = replanFromAccount(); renderPlan(); replanToast(r); });
+  $$('[data-bal-sl]').forEach(el => {
+    const k = el.dataset.balSl, field = $(`[data-bal="${k}"]`), old = balanceOf(k) || 0;
+    bindSlider(el, v => { field.value = fmtNum(v); if (k !== 'savings' && acc) previewPerDay(acc.current - old + v, acc.endDate); },
+      v => { setBalance(k, v); save(); const r = k !== 'savings' ? replanFromAccount() : null; renderPlan(); replanToast(r); });
+  });
   $('#acc-end').onchange = e => { S.account.endDate = e.target.value || null; save(); const r = replanFromAccount(); renderPlan(); replanToast(r); };
   $('#exp-add').onclick = () => openExpectedSheet();
   $('#replan')?.addEventListener('click', () => { const r = replanFromAccount(); renderPlan(); if (r && !r.changed) toast('Rozpočet už odpovídá stavu účtu'); else replanToast(r); });
@@ -935,6 +978,11 @@ function renderPlan() {
     if (v === recurringIncome()) delete S.periodIncomes[p.key]; else S.periodIncomes[p.key] = v;
     save(); incChanged(before);
   };
+  bindSlider($('#period-inc-sl'), v => { $('#period-inc').value = v; }, v => {
+    const before = inc.total;
+    if (v === recurringIncome()) delete S.periodIncomes[p.key]; else S.periodIncomes[p.key] = v;
+    save(); incChanged(before);
+  });
   $('#period-inc-reset')?.addEventListener('click', () => { const before = inc.total; delete S.periodIncomes[p.key]; save(); incChanged(before); });
   $('#add-inc').onclick = () => { S.incomes.push({ id: uid(), name: 'Příjem', amount: 0 }); save(); renderPlan(); };
   $('#add-extra').onclick = () => openIncomeSheet();
@@ -947,6 +995,16 @@ function renderPlan() {
   $('#sg-apply')?.addEventListener('click', () => { applySuggestion(pendingSuggestion); pendingSuggestion = null; toast('Plán upraven podle historie'); renderPlan(); });
   $('#sg-cancel')?.addEventListener('click', () => { pendingSuggestion = null; renderPlan(); });
   $$('[data-plan]').forEach(i => i.onchange = async () => { const m = await moneyToCZK(i.value); if (!m) return renderPlan(); cat(i.dataset.plan).plan = Math.max(0, m.czk); save(); renderPlan(); });
+  $$('[data-plan-sl]').forEach(el => {
+    el.style.setProperty('--c', el.dataset.c);
+    const c = cat(el.dataset.planSl), field = $(`[data-plan="${c.id}"]`), seg = $(`[data-seg="${c.id}"]`);
+    bindSlider(el, v => {
+      field.value = v; seg.style.flexGrow = v;
+      const r = inc.total - (planned - c.plan + v);
+      const lbl = $('#rest-lbl'); lbl.textContent = restTxt(r); lbl.className = 'small ' + (r < 0 ? 'bad' : 'muted');
+      $('#alloc .rest').style.flexGrow = Math.max(0, r);
+    }, v => { c.plan = v; save(); renderPlan(); });
+  });
   $$('[data-edit-cat]').forEach(b => b.onclick = () => openCategorySheet(b.dataset.editCat));
   $('#add-cat').onclick = () => openCategorySheet(null);
   $('#rest-save')?.addEventListener('click', () => {
@@ -954,6 +1012,9 @@ function renderPlan() {
     s.plan = Math.max(0, s.plan + rest); save(); renderPlan();
   });
 }
+
+const restTxt = r => (r >= 0 ? 'nerozděleno ' : 'přes příjem o ') + kc(Math.abs(r));
+const daysTxt = n => `${n} ${n === 1 ? 'den' : n < 5 ? 'dny' : 'dní'}`;
 
 function suggestionTable(sg) {
   if (!sg.ok) return `<p class="small warn">${esc(sg.reason)}</p>`;
@@ -1079,24 +1140,36 @@ function openIncomeSheet(id) {
 function openCategorySheet(id) {
   const c = id ? cat(id) : { name: '', type: 'Proměnlivé', plan: 0, note: '' };
   const used = id && S.expenses.some(x => x.catId === id);
+  const inc = periodIncome(period(0)).total;
+  const cur = id ? colorOf(c) : PALETTE.find(col => !activeCats().some(x => colorOf(x) === col)) || PALETTE[0];
+  const mx = niceMax(Math.max(inc, c.plan));
   openSheet(`<h3>${id ? 'Upravit kategorii' : 'Nová kategorie'}</h3>
-    <label>Název<input name="name" value="${esc(c.name)}" required></label>
-    <label>Barva<span class="swatches">${PALETTE.map(p => `<label class="sw" style="--c:${p}"><input type="radio" name="color" value="${p}" ${colorOf(c.id ? c : null) === p || c.color === p ? 'checked' : ''}><i></i></label>`).join('')}</span></label>
-    <div class="two"><label>Typ<select name="type">${TYPES.map(t => `<option ${t === c.type ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
-    <label>Plán (Kč / období)<input name="plan" inputmode="decimal" value="${c.plan}"></label></div>
-    <p class="small muted" style="margin:0">${Object.entries(TYPE_HINT).map(([t, h]) => `<b>${t}</b> – ${h}`).join('<br>')}</p>
-    <label>Poznámka<input name="note" value="${esc(c.note || '')}"></label>`,
+    <label>Název<input name="name" value="${esc(c.name)}" placeholder="např. Kavárny, Doprava, Dárky" required></label>
+    <label>Typ</label>
+    <div class="type-pick">${TYPES.map(t => `<label><input type="radio" name="type" value="${t}" ${t === c.type ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>
+    <p class="small muted" id="type-hint" style="margin:0">${TYPE_HINT[c.type]}</p>
+    <div class="sl-head"><span class="nm">Rozpočet na měsíc</span><input class="num" name="plan" inputmode="decimal" value="${c.plan}" id="cat-plan"></div>
+    ${slider('id="cat-plan-sl" aria-label="Rozpočet na měsíc"', c.plan, mx)}
+    <label>Barva<span class="swatches">${PALETTE.map(col => `<label class="sw" style="--c:${col}"><input type="radio" name="color" value="${col}" ${col === cur ? 'checked' : ''}><i></i></label>`).join('')}</span></label>
+    <label>Poznámka (nepovinné)<input name="note" value="${esc(c.note || '')}"></label>`,
   fd => {
-    const v = { name: fd.get('name').trim(), color: fd.get('color') || undefined, type: fd.get('type'), plan: Math.max(0, parseFloat(String(fd.get('plan')).replace(',', '.')) || 0), note: fd.get('note').trim() };
+    const v = { name: fd.get('name').trim(), color: fd.get('color') || undefined, type: fd.get('type'), plan: Math.max(0, parseFloat(String(fd.get('plan')).replace(/\s/g, '').replace(',', '.')) || 0), note: fd.get('note').trim() };
     if (!v.name) return false;
     if (id) Object.assign(c, v); else S.categories.push({ id: uid(), archived: false, ...v });
     save();
+    if (!id) toast(`Kategorie ${esc(v.name)} přidána – najdeš ji i na obrazovce Přidat`);
   },
   id ? () => {
     if (used) { c.archived = true; toast('Kategorie archivována (výdaje zůstaly v historii)'); }
     else S.categories = S.categories.filter(x => x.id !== id);
     save();
   } : null);
+  const f = $('#sheet-form');
+  $$('input[name="type"]', f).forEach(r => r.onchange = () => { $('#type-hint').textContent = TYPE_HINT[r.value]; });
+  const sl = $('#cat-plan-sl'), fld = $('#cat-plan');
+  sl.addEventListener('input', () => { slFill(sl); fld.value = sl.value; });
+  fld.addEventListener('input', () => { const v = parseFloat(fld.value.replace(/\s/g, '').replace(',', '.')) || 0; if (v > +sl.max) sl.max = niceMax(v); sl.value = v; slFill(sl); });
+  if (!id) setTimeout(() => $('input[name="name"]', f).focus(), 50);
 }
 
 function openSettings() {
@@ -1382,6 +1455,12 @@ $('#date-chip').onclick = () => {
 };
 $('#date-input').onchange = e => { entry.date = e.target.value && e.target.value !== todayISO() ? e.target.value : null; renderAdd(); };
 $('#desc').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
+$('#desc').addEventListener('input', syncClear);
+$('#amount-clear').addEventListener('click', clearEntry);
+/* dlouhé podržení mazací klávesy taky vymaže vše */
+{ let t; const bk = $('[data-k="back"]');
+  bk.addEventListener('touchstart', () => { t = setTimeout(() => { clearEntry(); t = 'done'; if (navigator.vibrate) navigator.vibrate(20); }, 550); }, { passive: true });
+  bk.addEventListener('touchend', e => { if (t === 'done') e.preventDefault(); clearTimeout(t); t = null; }); }
 // fyzická klávesnice (desktop)
 document.addEventListener('keydown', e => {
   if (view !== 'add' || e.target.matches('input, select, textarea') || sheet().open) return;
