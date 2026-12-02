@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.28.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.29.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -527,6 +527,7 @@ function expMin(c, st = stats(period(0))) {
   const v = (st.expByCat[c.id] || 0) + paid;
   return v > 0 ? Math.ceil(v / 10) * 10 : 0;
 }
+const restMsg = c => `${c.name} dostává, co zbyde – přímo snížit nejde. Přidej jiné kategorii a rozdíl se vezme odsud.`;
 const minMsg = c => `${c.name}: míň než ${kc(expMin(c))} nejde – tolik v ní dělají očekávané výdaje.`;
 /* Ruční nastavení částky kategorie. Se zadaným stavem účtu se ostatní kategorie poměrně dorovnají. */
 /* Kategorie, která dostává, co zbyde z příjmu (výchozí: spoření). null = nechat nerozdělené. */
@@ -546,6 +547,7 @@ function absorbRest() {
 }
 function setPlanManually(c, v) {
   const old = c.plan;
+  if (restTarget()?.id === c.id && v < old) { setTimeout(() => toast(restMsg(c)), 0); return null; }
   const mn = expMin(c);
   if (v < mn) { v = mn; setTimeout(() => toast(minMsg(c)), 0); }
   c.plan = Math.max(0, v);
@@ -1303,13 +1305,14 @@ function renderPlan() {
     el.style.setProperty('--c', el.dataset.c);
     const c = cat(el.dataset.planSl), field = $(`[data-plan="${c.id}"]`);
     // strop: víc, než kolik zbývá ve spoření (zbytkové kategorii), přidat nejde
-    const capKc = capFor(c), minKc = expMin(c);
+    const isRest = restTarget()?.id === c.id;
+    const capKc = capFor(c), minKc = isRest ? Math.max(expMin(c), c.plan) : expMin(c);
     let warned = false;
     bindSlider(el, raw0 => {
       let raw = raw0;
       if (minKc && (PCT ? fromPct(raw) : raw) < minKc) {
         raw = PCT ? toPct(minKc) : minKc; el.value = raw; slFill(el);
-        if (!warned) { warned = true; if (navigator.vibrate) navigator.vibrate(20); toast(minMsg(c)); }
+        if (!warned) { warned = true; if (navigator.vibrate) navigator.vibrate(20); toast(isRest ? restMsg(c) : minMsg(c)); }
       }
       if (capKc != null && (PCT ? fromPct(raw) : raw) > capKc) {
         raw = PCT ? toPct(capKc) : capKc; el.value = raw; slFill(el);
@@ -1331,7 +1334,7 @@ function renderPlan() {
       const pdi = $('#pd-target'); if (pdi) pdi.value = Math.round(pdTotal(live));
       const r = inc.total - cats.reduce((a, x) => a + (live[x.id] ?? x.plan), 0);
       if (!accMode) { const lbl = $('#rest-lbl'); lbl.textContent = restTxt(r); lbl.className = r < 0 ? 'bad' : 'muted'; }
-    }, raw => { warned = false; manualPlan(c, Math.max(minKc, Math.min(capKc ?? Infinity, PCT ? fromPct(+el.value) : +el.value))); });
+    }, raw => { warned = false; if (isRest && (PCT ? fromPct(+el.value) : +el.value) <= c.plan + 10) return renderPlan(); manualPlan(c, Math.max(minKc, Math.min(capKc ?? Infinity, PCT ? fromPct(+el.value) : +el.value))); });
   });
   $$('[data-edit-cat]').forEach(b => b.onclick = () => openCategorySheet(b.dataset.editCat));
   $('#add-cat').onclick = () => openCategorySheet(null);
