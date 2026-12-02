@@ -6,6 +6,8 @@ A small mobile web app (PWA) for planning a monthly budget around your income an
 Things you log often (e.g. *Oběd 212 Kč*) show up as quick buttons. One tap saves them.
 
 ## Features
+- **Money & accounts** – track your current account, cash, and savings account. Expenses can be paid *from the account* or *in cash* (one tap). ATM withdrawals and transfers move money between accounts, and an expense in the *Spoření* (savings) category goes to the savings account automatically.
+- **Statistiky** (statistics) – average daily and monthly spending and its trend, how much of your income you save, spending by month / day / weekday, categories with their trend, how your balances develop over time, and the things you spend on most often.
 - **Account balance** – enter how much you have, how many days it has to last, and your expected expenses (rent, gifts…). The app works out how much you can spend per day and how much you have left today. Mark an expected expense as *Zaplaceno* (paid) and it turns into a real expense.
 - **Přidat** – numeric keypad, categories sorted by how often you use them, today's remaining limit, Undo after saving
 - **Přehled** – how much is left, how much you can spend today, progress per category, and where you should be based on the day of the month

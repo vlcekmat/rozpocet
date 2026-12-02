@@ -12,6 +12,8 @@
   --good: #15803d;
   --key: #ffffff;
   --radius: 16px;
+  --s1: #0d9488;
+  --s2: #7c3aed;
   --tabbar-h: 62px;
   color-scheme: light dark;
 }
@@ -29,6 +31,7 @@
     --bad: #f87171;
     --good: #4ade80;
     --key: #222624;
+    --s2: #8b5cf6;
   }
 }
 
@@ -174,7 +177,7 @@ input, select { font: inherit; color: inherit; }
 /* ---------- tabbar ---------- */
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
-  display: grid; grid-template-columns: repeat(4, 1fr);
+  display: grid; grid-template-columns: repeat(5, 1fr);
   height: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
   background: color-mix(in srgb, var(--card) 92%, transparent); backdrop-filter: blur(12px);
   border-top: 1px solid var(--line);
@@ -220,3 +223,24 @@ input, select { font: inherit; color: inherit; }
 .sw input { position: absolute; opacity: 0; }
 .sw i { display: block; width: 30px; height: 30px; border-radius: 50%; background: var(--c); border: 3px solid transparent; }
 .sw input:checked + i { border-color: var(--ink); }
+.chips { display: flex; gap: 6px; }
+
+/* ---------- statistiky ---------- */
+.chart-svg { width: 100%; height: auto; display: block; overflow: visible; touch-action: pan-y; }
+.chart-svg .gl { stroke: var(--line); stroke-width: 1; }
+.chart-svg .ax { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.chart-svg .bar { fill: var(--s1); }
+.chart-svg g.on .bar { fill: var(--ink); }
+.chart-svg .ref { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 4; }
+.chart-svg .ma { fill: none; stroke: var(--s2); stroke-width: 2; stroke-linejoin: round; }
+.chart-svg .ln { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart-svg .ln.s1 { stroke: var(--s1); } .chart-svg .ln.s2 { stroke: var(--s2); }
+.chart-svg .pt { stroke: var(--card); stroke-width: 2; } .chart-svg .pt.s1 { fill: var(--s1); } .chart-svg .pt.s2 { fill: var(--s2); }
+.chart .cap { min-height: 18px; margin-top: 4px; }
+.legend { display: flex; gap: 14px; margin-bottom: 6px; }
+.legend i { display: inline-block; width: 12px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: 3px; }
+.legend i.s1 { background: var(--s1); } .legend i.s2 { background: var(--s2); }
+.card-ish { background: var(--card); border: 1px solid var(--line); }
+.big2 { font-size: 20px; }
+.hbar { padding: 6px 0; }
+.tabbar button { font-size: 10px; }

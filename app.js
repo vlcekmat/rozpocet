@@ -79,10 +79,21 @@ function migrate(s) {
   s.incomes ||= []; s.extraIncomes ||= []; s.categories ||= []; s.expenses ||= [];
   s.periodIncomes ||= {};
   s.account ||= { balance: null, setAt: 0, setDate: null, endDate: null };  // stav účtu
-  s.expected ||= [];        // očekávané výdaje: { id, desc, amount, date, catId }   // ruční příjem pro konkrétní období: { '2026-12-01': 18500 }
+  s.expected ||= [];
+  s.cash ||= { balance: null, setAt: 0, setDate: null };      // hotovost
+  s.savings ||= { balance: null, setAt: 0, setDate: null };   // spořicí účet
+  s.transfers ||= [];      // přesuny mezi účty: { id, from, to, amount, date, ts }
+  s.snapshots ||= [];      // denní stav účtů pro graf: { date, main, cash, savings }        // očekávané výdaje: { id, desc, amount, date, catId }   // ruční příjem pro konkrétní období: { '2026-12-01': 18500 }
   return s;
 }
-function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
+function save() { snapshot(); localStorage.setItem(KEY, JSON.stringify(S)); }
+function snapshot() {
+  if (typeof balanceOf !== 'function') return;
+  const v = { date: todayISO(), main: balanceOf('main'), cash: balanceOf('cash'), savings: balanceOf('savings') };
+  if (v.main == null && v.cash == null && v.savings == null) return;
+  const last = S.snapshots.at(-1);
+  if (last && last.date === v.date) Object.assign(last, v); else S.snapshots.push(v);
+}
 if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 
 const cat = id => S.categories.find(c => c.id === id);
@@ -129,6 +140,27 @@ function stats(p) {
   return { ex, byCat, spent, daysLeft, elapsedFrac };
 }
 
+/* ---------- účty: běžný účet, hotovost, spořicí účet ---------- */
+const ACC_NAMES = { main: 'Běžný účet', cash: 'Hotovost', savings: 'Spořicí účet' };
+const accObj = k => k === 'main' ? S.account : S[k];
+const isSaving = x => cat(x.catId)?.type === 'Spoření';
+function balanceOf(k) {
+  const a = accObj(k);
+  if (!a || a.balance == null) return null;
+  const after = x => (x.ts || 0) > a.setAt && x.date >= a.setDate;
+  let b = a.balance;
+  for (const x of S.expenses) if (after(x)) {
+    if ((x.src || 'main') === k) b -= x.amount;            // zaplaceno z tohoto účtu
+    if (k === 'savings' && isSaving(x)) b += x.amount;     // výdaj v kategorii Spoření = převod na spořák
+  }
+  if (k === 'main') for (const i of S.extraIncomes) if (after(i)) b += i.amount;
+  for (const t of S.transfers) if (after(t)) { if (t.from === k) b -= t.amount; if (t.to === k) b += t.amount; }
+  return b;
+}
+function setBalance(k, v) {
+  Object.assign(accObj(k), v == null ? { balance: null } : { balance: v, setAt: Date.now(), setDate: todayISO() });
+}
+
 /* ---------- stav účtu: kolik mám, na kolik dní, co mě ještě čeká ---------- */
 function accountStatus() {
   const a = S.account;
@@ -136,17 +168,16 @@ function accountStatus() {
   const today = todayISO();
   const after = x => (x.ts || 0) > a.setAt && x.date >= a.setDate;   // jen to, co přibylo po zadání stavu
   const exAfter = S.expenses.filter(after);
-  const spent = exAfter.reduce((s, x) => s + x.amount, 0);
-  const income = S.extraIncomes.filter(after).reduce((s, x) => s + x.amount, 0);
-  const current = a.balance - spent + income;
+  const main = balanceOf('main'), cash = balanceOf('cash') || 0;
+  const current = main + cash;                                          // utratit můžu z účtu i z hotovosti
   const expected = S.expected.reduce((s, x) => s + x.amount, 0);
   const free = current - expected;
   const ended = today > a.endDate;
   const daysLeft = ended ? 0 : dayDiff(today, a.endDate) + 1;
-  const spentToday = exAfter.filter(x => x.date === today && !x.fromExpected).reduce((s, x) => s + x.amount, 0);
+  const spentToday = exAfter.filter(x => x.date === today && !x.fromExpected && !isSaving(x)).reduce((s, x) => s + x.amount, 0);
   const perDay = daysLeft ? free / daysLeft : free;
   const todayLeft = daysLeft ? (free + spentToday) / daysLeft - spentToday : free;
-  return { current, expected, free, daysLeft, perDay, todayLeft, spentToday, ended, endDate: a.endDate };
+  return { main, cash, savings: balanceOf('savings'), current, expected, free, daysLeft, perDay, todayLeft, spentToday, ended, endDate: a.endDate };
 }
 
 /* Kolik můžeš dnes utratit v kategorii (pro Proměnlivé: zbytek / zbývající dny). */
@@ -228,7 +259,7 @@ function autoRollover() {
 let view = 'add';
 let viewOffset = 0;      // posun období v Přehledu/Historii
 let histFilter = null;
-const entry = { amount: '', date: null };
+const entry = { amount: '', date: null, src: 'main' };
 
 function show(v) {
   view = v;
@@ -238,7 +269,7 @@ function show(v) {
   window.scrollTo(0, 0);
 }
 function render() {
-  ({ add: renderAdd, overview: renderOverview, history: renderHistory, plan: renderPlan })[view]();
+  ({ add: renderAdd, overview: renderOverview, history: renderHistory, stats: renderStats, plan: renderPlan })[view]();
 }
 
 /* ---------- toast ---------- */
@@ -295,6 +326,9 @@ function renderAdd() {
   const chip = $('#date-chip');
   chip.textContent = d === todayISO() ? 'Dnes' : fmtDay(d);
   chip.classList.toggle('on', d !== todayISO());
+  const src = $('#src-chip');
+  src.textContent = entry.src === 'cash' ? 'Hotově' : 'Z účtu';
+  src.classList.toggle('on', entry.src === 'cash');
 
   // dnešní limit pro všechny proměnlivé kategorie dohromady
   const daily = activeCats().map(c => dailyLeft(c, st)).filter(v => v !== null);
@@ -347,9 +381,9 @@ function renderAdd() {
 function parseAmount() { const n = parseFloat((entry.amount || '').replace(',', '.')); return n > 0 ? Math.round(n * 100) / 100 : 0; }
 
 function addExpense(amount, catId, desc) {
-  const x = { id: uid(), amount, catId, desc, date: entry.date || todayISO(), ts: Date.now() };
+  const x = { id: uid(), amount, catId, desc, date: entry.date || todayISO(), ts: Date.now(), ...(entry.src === 'cash' ? { src: 'cash' } : {}) };
   S.expenses.push(x); save();
-  entry.amount = ''; entry.date = null; $('#desc').value = '';
+  entry.amount = ''; entry.date = null; entry.src = 'main'; $('#desc').value = '';
   if (navigator.vibrate) navigator.vibrate(15);
   const c = cat(catId);
   const st = stats(period(0));
@@ -422,11 +456,12 @@ function accountCard(a) {
     <div class="row"><span class="muted">Stav účtu</span><span class="muted small">${a.ended ? 'termín vypršel – nastav nový v Plánu' : `${a.daysLeft} ${a.daysLeft === 1 ? 'den' : a.daysLeft < 5 ? 'dny' : 'dní'} do ${fmtDate(a.endDate)}`}</span></div>
     <div class="big ${a.perDay < 0 ? 'bad' : ''}">${kc(a.perDay)} <span class="muted" style="font-size:16px;font-weight:500">na den</span></div>
     <div class="stat-grid">
-      <div class="stat"><div class="muted small">Na účtu (odhad)</div><div class="v">${kc(a.current)}</div></div>
+      <div class="stat"><div class="muted small">Účet + hotovost</div><div class="v">${kc(a.current)}</div></div>
       <div class="stat"><div class="muted small">Očekávané výdaje</div><div class="v">${kc(a.expected)}</div></div>
       <div class="stat"><div class="muted small">Volně k utracení</div><div class="v ${a.free < 0 ? 'bad' : ''}">${kc(a.free)}</div></div>
       <div class="stat"><div class="muted small">Dnes ještě</div><div class="v ${a.todayLeft < 0 ? 'bad' : 'good'}">${kc(a.todayLeft)}</div></div>
     </div>
+    <div class="row small muted" style="margin-top:10px"><span>Účet ${kc(a.main)}${S.cash.balance != null ? ' · hotovost ' + kc(a.cash) : ''}</span>${a.savings != null ? `<span>spořicí ${kc(a.savings)}</span>` : ''}</div>
     ${up.length ? `<div style="margin-top:10px">${up.map(x => `<div class="row small" style="padding:3px 0"><span>${x.date ? fmtDate(x.date) + ' · ' : ''}${esc(x.desc)}</span><span>${kc(x.amount)}</span></div>`).join('')}</div>` : ''}
   </div>`;
 }
@@ -496,10 +531,12 @@ function renderPlan() {
   const daysVal = a.endDate && todayISO() <= a.endDate ? dayDiff(todayISO(), a.endDate) + 1 : '';
   $('#plan-body').innerHTML = `
     <div class="card">
-      <h2>Stav účtu</h2>
-      <p class="small muted" style="margin:0 0 6px">Zadej, kolik máš teď na účtu a jak dlouho to musí vydržet. Každý další zapsaný výdaj se odečte automaticky.</p>
-      <div class="plan-row" style="grid-template-columns:1fr 130px"><span class="nm">Aktuální stav účtu<div class="sub">${a.balance != null ? 'zadáno ' + fmtDay(a.setDate).toLowerCase() : 'nezadáno'}</div></span>
-        <input class="num" inputmode="decimal" id="acc-bal" value="${a.balance ?? ''}" placeholder="Kč"></div>
+      <h2>Stav peněz</h2>
+      <p class="small muted" style="margin:0 0 6px">Zadej, kolik máš teď na účtech a v hotovosti. Každý další zapsaný výdaj, přesun i spoření se započítá automaticky. Když se stav rozejde se skutečností, prostě ho přepiš.</p>
+      ${['main', 'cash', 'savings'].map(k => { const o = accObj(k), b = balanceOf(k); return `<div class="plan-row" style="grid-template-columns:1fr 130px"><span class="nm">${ACC_NAMES[k]}<div class="sub">${o.balance != null ? 'opraveno ' + fmtDay(o.setDate).toLowerCase() : 'nezadáno'}</div></span>
+        <input class="num" inputmode="decimal" data-bal="${k}" value="${b == null ? '' : Math.round(b * 100) / 100}" placeholder="Kč"></div>`; }).join('')}
+      <div class="btn-row"><button type="button" class="btn ghost" id="tr-atm">Výběr hotovosti</button><button type="button" class="btn ghost" id="tr-any">Přesun mezi účty</button></div>
+      <h2 style="margin-top:12px">Musí to vystačit</h2>
       <div class="plan-row" style="grid-template-columns:1fr 130px"><span class="nm">Musí vystačit (dní)<div class="sub">${a.endDate ? 'do ' + fmtDate(a.endDate) + ' včetně' : 'např. do výplaty'}</div></span>
         <input class="num" inputmode="numeric" id="acc-days" value="${daysVal}" placeholder="dní"></div>
       <div class="plan-row" style="grid-template-columns:1fr 130px"><span class="nm">nebo do data</span>
@@ -511,7 +548,7 @@ function renderPlan() {
         <button type="button" class="icon-btn" style="font-size:20px" data-exp-del="${x.id}" aria-label="Odebrat">×</button></div>`).join('')
         : '<p class="small muted" style="margin:0">Nájem, předplatné, dárek… cokoli, co tě ještě čeká, než přijdou další peníze.</p>'}
       <div class="btn-row"><button type="button" class="btn ghost" id="exp-add">Přidat očekávaný výdaj</button></div>
-      ${acc ? `<div class="row" style="margin-top:12px"><span>Na účtu ${kc(acc.current)} − očekávané ${kc(acc.expected)}</span></div>
+      ${acc ? `<div class="row" style="margin-top:12px"><span>Účet + hotovost ${kc(acc.current)} − očekávané ${kc(acc.expected)}</span></div>
         <div class="row"><b>Na den${acc.daysLeft ? ` (${acc.daysLeft} dní)` : ''}</b><b class="${acc.perDay < 0 ? 'bad' : 'good'}">${kc(acc.perDay)}</b></div>` : ''}
     </div>
 
@@ -563,12 +600,13 @@ function renderPlan() {
   $$('[data-inc-name]').forEach(i => i.onchange = () => { S.incomes.find(x => x.id === i.dataset.incName).name = i.value; save(); });
   $$('[data-inc-amt]').forEach(i => i.onchange = () => { S.incomes.find(x => x.id === i.dataset.incAmt).amount = parseFloat(i.value.replace(',', '.')) || 0; save(); renderPlan(); });
   $$('[data-inc-del]').forEach(b => b.onclick = () => { S.incomes = S.incomes.filter(x => x.id !== b.dataset.incDel); save(); renderPlan(); });
-  $('#acc-bal').onchange = e => {
-    const v = e.target.value.trim();
-    if (v === '') S.account.balance = null;
-    else Object.assign(S.account, { balance: parseFloat(v.replace(/\s/g, '').replace(',', '.')) || 0, setAt: Date.now(), setDate: todayISO() });
+  $$('[data-bal]').forEach(i => i.onchange = () => {
+    const v = i.value.trim();
+    setBalance(i.dataset.bal, v === '' ? null : parseFloat(v.replace(/\s/g, '').replace(',', '.')) || 0);
     save(); renderPlan();
-  };
+  });
+  $('#tr-atm').onclick = () => openTransferSheet('main', 'cash');
+  $('#tr-any').onclick = () => openTransferSheet('main', 'savings');
   $('#acc-days').onchange = e => {
     const n = parseInt(e.target.value);
     if (n > 0) { const d = new Date(); d.setDate(d.getDate() + n - 1); S.account.endDate = iso(d); } else S.account.endDate = null;
@@ -650,8 +688,10 @@ function openExpenseSheet(id) {
     <label>Popis<input name="desc" value="${esc(x.desc)}"></label>
     <div class="two"><label>Částka (Kč)<input name="amount" inputmode="decimal" value="${x.amount}"></label>
     <label>Datum<input name="date" type="date" value="${x.date}"></label></div>
-    <label>Kategorie<select name="cat">${catOptions(x.catId)}</select></label>`,
+    <div class="two"><label>Kategorie<select name="cat">${catOptions(x.catId)}</select></label>
+    <label>Placeno<select name="src"><option value="main">Z účtu</option><option value="cash" ${x.src === 'cash' ? 'selected' : ''}>Hotově</option></select></label></div>`,
   fd => {
+    if (fd.get('src') === 'cash') x.src = 'cash'; else delete x.src;
     const a = parseFloat(String(fd.get('amount')).replace(',', '.'));
     if (!(a > 0)) return false;
     Object.assign(x, { desc: fd.get('desc').trim() || x.desc, amount: a, date: fd.get('date') || x.date, catId: fd.get('cat') }); save();
@@ -659,6 +699,20 @@ function openExpenseSheet(id) {
   () => {
     S.expenses = S.expenses.filter(e => e.id !== id); save();
     toast('Výdaj smazán', { label: 'Zpět', fn: () => { S.expenses.push(x); save(); render(); } });
+  });
+}
+
+function openTransferSheet(from, to) {
+  const opt = sel => Object.entries(ACC_NAMES).map(([k, n]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${n}</option>`).join('');
+  openSheet(`<h3>Přesun peněz</h3>
+    <p class="small muted" style="margin:0">Výběr z bankomatu, převod na spořicí účet a zpět. Nejde o výdaj – jen se přesouvají peníze.</p>
+    <div class="two"><label>Odkud<select name="from">${opt(from)}</select></label><label>Kam<select name="to">${opt(to)}</select></label></div>
+    <div class="two"><label>Částka (Kč)<input name="amount" inputmode="decimal" required></label><label>Datum<input name="date" type="date" value="${todayISO()}"></label></div>`,
+  fd => {
+    const a = parseFloat(String(fd.get('amount')).replace(/\s/g, '').replace(',', '.'));
+    if (!(a > 0) || fd.get('from') === fd.get('to')) return false;
+    S.transfers.push({ id: uid(), from: fd.get('from'), to: fd.get('to'), amount: a, date: fd.get('date') || todayISO(), ts: Date.now() });
+    save(); toast(`Přesunuto ${kc(a)}: ${ACC_NAMES[fd.get('from')]} → ${ACC_NAMES[fd.get('to')]}`);
   });
 }
 
@@ -758,6 +812,9 @@ function openSettings() {
         const eids = new Set(S.expected.map(x => x.id));
         for (const x of data.expected) if (!eids.has(x.id)) S.expected.push(x);
         if (S.account.balance == null) S.account = data.account;
+        for (const k of ['cash', 'savings']) if (S[k].balance == null) S[k] = data[k];
+        const tids = new Set(S.transfers.map(x => x.id));
+        for (const x of data.transfers) if (!tids.has(x.id)) S.transfers.push(x);
       } else S = data;
       save(); sheet().close(); toast(`Načteno: ${data.expenses.length} výdajů`); render();
     } catch { toast('Soubor se nepodařilo načíst'); }
@@ -775,11 +832,170 @@ function download(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+/* =========================================================
+   STATISTIKY – dlouhodobé trendy a grafy (vlastní SVG, funguje offline)
+   ========================================================= */
+let statsRange = 6;
+const spendOnly = x => !isSaving(x);              // převody na spořák nejsou útrata
+const sum = a => a.reduce((s, v) => s + v, 0);
+const pct = (a, b) => b ? (a - b) / b * 100 : null;
+const pctTxt = p => p == null ? '' : `${p > 0 ? '+' : '−'}${Math.abs(Math.round(p))} %`;
+const shortK = n => Math.abs(n) >= 1000 ? (n / 1000).toLocaleString('cs-CZ', { maximumFractionDigits: 1 }) + ' tis.' : Math.round(n).toLocaleString('cs-CZ');
+
+/* sloupcový graf: items [{label, value, tip}], volitelně referenční čára (příjem) a klouzavý průměr */
+function svgBars(items, { h = 150, ref = null, refLabel = '', ma = null, every = 1, unitTip = kc } = {}) {
+  const W = 340, padL = 34, padB = 18, padT = 8, ph = h - padB - padT;
+  const max = Math.max(1, ...items.map(i => i.value), ...(ma || []).filter(v => v != null), ref || 0) * 1.08;
+  const y = v => padT + ph - v / max * ph;
+  const bw = (W - padL) / items.length;
+  const gap = Math.min(2, bw * .2);
+  const grid = [0, .5, 1].map(f => { const v = max / 1.08 * f; return `<line x1="${padL}" x2="${W}" y1="${y(v)}" y2="${y(v)}" class="gl"/><text x="${padL - 4}" y="${y(v) + 3}" class="ax" text-anchor="end">${shortK(v)}</text>`; }).join('');
+  const bars = items.map((it, i) => {
+    const x = padL + i * bw + gap / 2, w = Math.max(1, bw - gap), top = y(it.value);
+    return `<g data-tip="${esc(it.tip || it.label + ': ' + unitTip(it.value))}"><rect x="${padL + i * bw}" y="${padT}" width="${bw}" height="${ph}" fill="transparent"/>
+      ${it.value > 0 ? `<rect x="${x}" y="${top}" width="${w}" height="${padT + ph - top + 4}" rx="${Math.min(4, w / 2)}" class="bar" clip-path="url(#plot${h})"/>` : ''}</g>`;
+  }).join('');
+  const labels = items.map((it, i) => (i % every === 0 || i === items.length - 1) ? `<text x="${padL + i * bw + bw / 2}" y="${h - 4}" class="ax" text-anchor="middle">${esc(it.label)}</text>` : '').join('');
+  const refLine = ref ? `<line x1="${padL}" x2="${W}" y1="${y(ref)}" y2="${y(ref)}" class="ref"/><text x="${W}" y="${y(ref) - 4}" class="ax" text-anchor="end">${esc(refLabel)}</text>` : '';
+  const maLine = ma ? `<polyline class="ma" points="${ma.map((v, i) => v == null ? null : `${padL + i * bw + bw / 2},${y(v)}`).filter(Boolean).join(' ')}"/>` : '';
+  return `<svg viewBox="0 0 ${W} ${h}" class="chart-svg" role="img"><defs><clipPath id="plot${h}"><rect x="0" y="0" width="${W}" height="${padT + ph}"/></clipPath></defs>${grid}${bars}${refLine}${maLine}${labels}</svg>`;
+}
+
+/* spojnicový graf pro zůstatky: series [{name, cls, pts:[{date, v}]}] */
+function svgLines(series, h = 160) {
+  const W = 340, padL = 38, padR = 8, padB = 18, padT = 10, ph = h - padB - padT;
+  const all = series.flatMap(s => s.pts);
+  const dates = [...new Set(all.map(p => p.date))].sort();
+  const d0 = parseISO(dates[0]), d1 = parseISO(dates.at(-1));
+  const span = Math.max(1, (d1 - d0) / DAY_MS);
+  const vals = all.map(p => p.v);
+  const lo = Math.min(0, ...vals), hi = Math.max(...vals) * 1.08 || 1;
+  const x = d => padL + (parseISO(d) - d0) / DAY_MS / span * (W - padL - padR);
+  const y = v => padT + ph - (v - lo) / (hi - lo) * ph;
+  const grid = [lo, (lo + hi) / 2, hi / 1.08].map(v => `<line x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}" class="gl"/><text x="${padL - 4}" y="${y(v) + 3}" class="ax" text-anchor="end">${shortK(v)}</text>`).join('');
+  const lines = series.map(s => `<polyline class="ln ${s.cls}" points="${s.pts.map(p => `${x(p.date)},${y(p.v)}`).join(' ')}"/>` +
+    (s.pts.length ? `<circle cx="${x(s.pts.at(-1).date)}" cy="${y(s.pts.at(-1).v)}" r="4" class="pt ${s.cls}"/>` : '')).join('');
+  const hits = dates.map(d => `<rect data-tip="${esc(fmtDate(d) + ': ' + series.map(s => { const p = s.pts.find(p => p.date === d); return p ? s.name + ' ' + kc(p.v) : null; }).filter(Boolean).join(', '))}" x="${x(d) - 6}" y="${padT}" width="12" height="${ph}" fill="transparent"/>`).join('');
+  return `<svg viewBox="0 0 ${W} ${h}" class="chart-svg" role="img">${grid}${lines}${hits}
+    <text x="${padL}" y="${h - 4}" class="ax">${fmtDate(dates[0])}</text><text x="${W - padR}" y="${h - 4}" class="ax" text-anchor="end">${fmtDate(dates.at(-1))}</text></svg>`;
+}
+
+const chartCard = (title, sub, svg, legend = '') =>
+  `<div class="card chart"><h2>${title}</h2>${sub ? `<p class="small muted" style="margin:-4px 0 6px">${sub}</p>` : ''}${legend}${svg}<div class="cap small muted">Ťukni na graf pro detail</div></div>`;
+
+function renderStats() {
+  const body = $('#stats-body');
+  const ex = S.expenses.filter(spendOnly);
+  $('#stats-range').innerHTML = [3, 6, 12].map(n => `<button type="button" class="chip ${statsRange === n ? 'on' : ''}" data-range="${n}">${n} měsíců</button>`).join('');
+  $$('#stats-range .chip').forEach(b => b.onclick = () => { statsRange = +b.dataset.range; renderStats(); });
+  if (!ex.length) { body.innerHTML = '<div class="empty">Zatím tu nic není. Statistiky se ukážou, jakmile zapíšeš pár výdajů.</div>'; return; }
+
+  const today = todayISO();
+  const daysAgo = n => iso(new Date(Date.now() - n * DAY_MS));
+  const inRange = (a, b) => ex.filter(x => x.date > a && x.date <= b);
+  // KPI: posledních 30 dní vs 30 dní předtím
+  const last30 = sum(inRange(daysAgo(30), today).map(x => x.amount));
+  const prev30 = sum(inRange(daysAgo(60), daysAgo(30)).map(x => x.amount));
+  const ch30 = pct(last30, prev30);
+
+  // měsíce (rozpočtová období)
+  const periods = [];
+  for (let i = statsRange - 1; i >= 0; i--) periods.push(period(-i));
+  const firstDate = ex.map(x => x.date).sort()[0];
+  const per = periods.filter(p => p.end >= firstDate).map(p => {
+    const e = ex.filter(x => inPeriod(p, x.date));
+    const spent = sum(e.map(x => x.amount));
+    const inc = periodIncome(p).total;
+    const label = parseISO(p.start).toLocaleDateString('cs-CZ', { month: 'short' }).replace('.', '');
+    return { p, spent, inc, label, rate: inc ? (inc - spent) / inc * 100 : null };
+  });
+  const complete = per.filter(r => r.p.end < today);
+  const avgMonth = complete.length ? sum(complete.map(r => r.spent)) / complete.length : null;
+  const rates = complete.filter(r => r.rate != null);
+  const avgRate = rates.length ? sum(rates.map(r => r.rate)) / rates.length : null;
+
+  // dny v týdnu (průměr na den za zvolené období)
+  const since = periods[0].start;
+  const exR = ex.filter(x => x.date >= since);
+  const wdSum = Array(7).fill(0), wdCnt = Array(7).fill(0);
+  const startD = parseISO(firstDate > since ? firstDate : since);
+  for (let d = new Date(startD); iso(d) <= today; d.setDate(d.getDate() + 1)) wdCnt[d.getDay()]++;
+  for (const x of exR) wdSum[parseISO(x.date).getDay()] += x.amount;
+  const wdOrder = [1, 2, 3, 4, 5, 6, 0], wdName = ['ne', 'po', 'út', 'st', 'čt', 'pá', 'so'];
+  const wd = wdOrder.map(i => ({ label: wdName[i], value: wdCnt[i] ? wdSum[i] / wdCnt[i] : 0, tip: `${DOW[i]}: průměrně ${kc(wdCnt[i] ? wdSum[i] / wdCnt[i] : 0)}` }));
+  const topWd = [...wd].sort((a, b) => b.value - a.value)[0];
+
+  // posledních 60 dní po dnech + 7denní průměr
+  const days = [];
+  for (let i = 59; i >= 0; i--) { const d = daysAgo(i); days.push({ d, value: sum(ex.filter(x => x.date === d).map(x => x.amount)) }); }
+  const ma = days.map((_, i) => i < 6 ? null : sum(days.slice(i - 6, i + 1).map(x => x.value)) / 7);
+
+  // kategorie: průměr na měsíc + trend (poslední polovina vs první polovina období)
+  const half = periods[Math.floor(periods.length / 2)].start;
+  const spanDays = Math.max(1, dayDiff(firstDate > since ? firstDate : since, today) + 1);
+  const cats = S.categories.filter(c => c.type !== 'Spoření').map(c => {
+    const e = exR.filter(x => x.catId === c.id);
+    const a1 = sum(e.filter(x => x.date < half).map(x => x.amount)), a2 = sum(e.filter(x => x.date >= half).map(x => x.amount));
+    const d1 = Math.max(1, dayDiff(firstDate > since ? firstDate : since, half)), d2 = Math.max(1, dayDiff(half, today) + 1);
+    return { c, monthly: sum(e.map(x => x.amount)) / spanDays * 30.44, trend: firstDate < half ? pct(a2 / d2, a1 / d1) : null };
+  }).filter(r => r.monthly > 0).sort((a, b) => b.monthly - a.monthly);
+  const catMax = Math.max(...cats.map(r => r.monthly), 1);
+
+  // nejčastější položky
+  const groups = new Map();
+  for (const x of exR) {
+    const k = x.desc.trim().toLowerCase();
+    const g = groups.get(k) || { desc: x.desc.trim(), n: 0, total: 0, recent: [], old: [] };
+    g.n++; g.total += x.amount; (x.date >= half ? g.recent : g.old).push(x.amount);
+    groups.set(k, g);
+  }
+  const top = [...groups.values()].filter(g => g.n >= 2).sort((a, b) => b.total - a.total).slice(0, 8);
+
+  // zůstatky
+  const snaps = S.snapshots;
+  const balSeries = [
+    { name: 'Účet + hotovost', cls: 's1', pts: snaps.filter(s => s.main != null || s.cash != null).map(s => ({ date: s.date, v: (s.main || 0) + (s.cash || 0) })) },
+    { name: 'Spořicí účet', cls: 's2', pts: snaps.filter(s => s.savings != null).map(s => ({ date: s.date, v: s.savings })) },
+  ].filter(s => s.pts.length);
+
+  body.innerHTML = `
+    <div class="stat-grid" style="margin:0 0 12px">
+      <div class="stat card-ish"><div class="muted small">Průměrně za den (30 dní)</div><div class="v big2">${kc(last30 / 30)}</div><div class="small ${ch30 > 0 ? 'bad' : 'good'}">${ch30 == null ? '' : pctTxt(ch30) + ' oproti předchozím 30 dnům'}</div></div>
+      <div class="stat card-ish"><div class="muted small">Průměrně za měsíc</div><div class="v big2">${avgMonth == null ? '–' : kc(avgMonth)}</div><div class="small muted">${complete.length} ${complete.length === 1 ? 'celý měsíc' : complete.length < 5 ? 'celé měsíce' : 'celých měsíců'}, bez spoření</div></div>
+      <div class="stat card-ish"><div class="muted small">Ušetříš z příjmu</div><div class="v big2 ${avgRate < 0 ? 'bad' : ''}">${avgRate == null ? '–' : Math.round(avgRate) + ' %'}</div><div class="small muted">průměr dokončených měsíců</div></div>
+      <div class="stat card-ish"><div class="muted small">Nejdražší den v týdnu</div><div class="v big2">${topWd.value ? DOW[wdOrder[wd.indexOf(topWd)]] : '–'}</div><div class="small muted">${topWd.value ? 'průměrně ' + kc(topWd.value) : ''}</div></div>
+    </div>
+    ${chartCard('Výdaje po měsících', 'Bez převodů na spoření. Čárkovaně příjem.', svgBars(per.map(r => ({ label: r.label, value: r.spent, tip: `${r.p.label}: utraceno ${kc(r.spent)} z příjmu ${kc(r.inc)}${r.rate != null ? ` (ušetřeno ${Math.round(r.rate)} %)` : ''}` })), { ref: per.length ? Math.max(...per.map(r => r.inc)) : null, refLabel: 'příjem' }))}
+    ${chartCard('Posledních 60 dní', 'Sloupce = útrata za den, čára = průměr za posledních 7 dní.', svgBars(days.map(x => ({ label: fmtDate(x.d), value: x.value, tip: `${fmtDay(x.d)}: ${kc(x.value)}` })), { ma, every: 14, h: 140 }))}
+    <div class="card"><h2>Kategorie – průměr za měsíc</h2><p class="small muted" style="margin:-4px 0 8px">Změna = druhá polovina zvoleného období proti první.</p>
+      ${cats.map(r => `<div class="hbar"><div class="row small"><span>${badge(r.c, 'sm')}${esc(r.c.name)}</span><span><b>${kc(r.monthly)}</b>${r.trend != null && Math.abs(r.trend) >= 5 ? ` <span class="${r.trend > 0 ? 'bad' : 'good'}">${pctTxt(r.trend)}</span>` : ''}</span></div>
+        <div class="progress"><i style="width:${r.monthly / catMax * 100}%;background:var(--s1)"></i>${r.c.plan ? `<span class="pace" style="left:${Math.min(100, r.c.plan / catMax * 100)}%" title="plán"></span>` : ''}</div></div>`).join('')}
+      <p class="small muted" style="margin:6px 0 0">Svislá čárka = tvůj plán.</p></div>
+    ${chartCard('Podle dne v týdnu', 'Průměrná útrata za jeden den.', svgBars(wd, { h: 130 }))}
+    ${balSeries.length && snaps.length >= 2 ? chartCard('Vývoj zůstatků', 'Zaznamenává se automaticky každý den, kdy aplikaci otevřeš.',
+      svgLines(balSeries), `<div class="legend small">${balSeries.map(s => `<span><i class="${s.cls}"></i>${s.name}</span>`).join('')}</div>`)
+      : `<div class="card"><h2>Vývoj zůstatků</h2><p class="small muted" style="margin:0">${S.account.balance == null && S.savings.balance == null ? 'Zadej stav účtů v Plánu a aplikace začne každý den zaznamenávat jejich vývoj.' : 'Graf se ukáže od zítřka – stav se zaznamenává jednou denně.'}</p></div>`}
+    ${top.length ? `<div class="card"><h2>Na co nejčastěji utrácíš</h2>
+      <table class="suggest"><tr><th>Položka</th><th>Kolikrát</th><th>Průměr</th><th>Celkem</th></tr>
+      ${top.map(g => { const r = g.recent.length ? sum(g.recent) / g.recent.length : null, o = g.old.length ? sum(g.old) / g.old.length : null, t = r != null && o != null ? pct(r, o) : null;
+        return `<tr><td>${esc(g.desc)}</td><td>${g.n}×</td><td>${kc(g.total / g.n)}${t != null && Math.abs(t) >= 5 ? ` <span class="small ${t > 0 ? 'bad' : 'good'}">${pctTxt(t)}</span>` : ''}</td><td><b>${kc(g.total)}</b></td></tr>`; }).join('')}
+      </table></div>` : ''}`;
+
+  // ťuknutí / najetí na graf → detail pod grafem
+  $$('#stats-body .chart').forEach(card => {
+    const cap = $('.cap', card);
+    const showTip = e => { const t = e.target.closest('[data-tip]'); if (t) { cap.textContent = t.dataset.tip; cap.classList.remove('muted'); $$('.on', card).forEach(x => x.classList.remove('on')); t.classList.add('on'); } };
+    card.addEventListener('pointerdown', showTip);
+    card.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') showTip(e); });
+  });
+}
+
 /* ---------- wiring ---------- */
 $$('.tabbar button').forEach(b => b.onclick = () => { viewOffset = 0; show(b.dataset.view); });
 $$('#keypad button').forEach(b => b.addEventListener('click', () => keypadPress(b.dataset.k)));
 $$('[data-period]').forEach(b => b.onclick = () => { viewOffset = Math.min(0, viewOffset + +b.dataset.period); render(); });
 $('#open-settings').onclick = openSettings;
+$('#src-chip').onclick = () => { entry.src = entry.src === 'cash' ? 'main' : 'cash'; renderAdd(); };
 $('#date-chip').onclick = () => {
   const i = $('#date-input');
   i.value = entry.date || todayISO(); i.max = todayISO();
@@ -801,5 +1017,6 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { S 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 autoRollover();
+save();   // zapíše dnešní stav účtů pro graf vývoje
 const startView = new URLSearchParams(location.search).get('v');
-show(['overview', 'history', 'plan'].includes(startView) ? startView : 'add');
+show(['overview', 'history', 'stats', 'plan'].includes(startView) ? startView : 'add');
