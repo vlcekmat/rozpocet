@@ -336,3 +336,11 @@ html { background: var(--bg); }
 .type-pick input:checked + span { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 
 .sheet input.slider { border: 0; background: transparent; padding: 0; height: 34px; }
+
+/* ---------- pravidelné platby ---------- */
+.rec-row { display: grid; grid-template-columns: 34px 1fr auto; align-items: center; gap: 8px; width: 100%; padding: 9px 0;
+  border: 0; border-top: 1px solid var(--line); background: none; color: var(--ink); font: inherit; text-align: left; }
+.rec-row:first-of-type { border-top: 0; }
+.rec-row .nm { font-weight: 600; display: flex; flex-direction: column; }
+.rec-row .amt { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; display: flex; flex-direction: column; }
+.rec-row .sub { font-size: 12px; color: var(--muted); font-weight: 400; }

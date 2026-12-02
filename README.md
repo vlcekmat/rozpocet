@@ -30,3 +30,11 @@ Note for iPhone: an app added to the Home Screen has its own storage, separate f
 ## Installing on your phone
 1. Open the app in Safari (iPhone) or Chrome (Android).
 2. Share → **Add to Home Screen**.
+
+### Subscriptions and recurring payments
+
+The *Předplatné a pravidelné platby* section in Plán lists what you pay regularly. It also shows the monthly and yearly totals. Each payment has a frequency (weekly, monthly, quarterly or yearly) and a next due date. When a payment falls into the current period, or before the date your money must last until, it appears in the expected expenses automatically. After you pay it with one tap on the Add screen, the next date is scheduled.
+
+### Category ratio
+
+Every manual change to a category amount stores your ratio between the categories. Fixed categories are not part of the ratio. Planning from the account balance first reserves fixed payments and expected expenses. It then splits the rest across the categories in that ratio, including savings.

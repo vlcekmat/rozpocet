@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.9.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.10.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -161,6 +161,7 @@ function migrate(s) {
   s.periodIncomes ||= {};
   s.account ||= { balance: null, setAt: 0, setDate: null, endDate: null };  // stav účtu
   s.expected ||= [];
+  s.recurring ||= [];   // předplatné a pravidelné platby: { id, name, amount, orig?, every, day, next, catId }
   s.cash ||= { balance: null, setAt: 0, setDate: null };      // hotovost
   s.savings ||= { balance: null, setAt: 0, setDate: null };   // spořicí účet
   s.transfers ||= [];      // přesuny mezi účty: { id, from, to, amount, date, ts }
@@ -169,7 +170,7 @@ function migrate(s) {
   return s;
 }
 function save() {
-  snapshot(); track();
+  syncRecurring(); snapshot(); track();
   localStorage.setItem(KEY, JSON.stringify(S));
   scheduleSync();
 }
@@ -177,7 +178,7 @@ function save() {
 /* ---------- sledování změn (kvůli slučování zálohy z více zařízení) ----------
    Každá upravená položka dostane čas změny `u`, smazané položky se pamatují v S.deleted,
    aby se při sloučení se zálohou znovu neobjevily. */
-const COLLS = ['expenses', 'extraIncomes', 'expected', 'transfers', 'categories', 'incomes'];
+const COLLS = ['expenses', 'extraIncomes', 'expected', 'transfers', 'categories', 'incomes', 'recurring'];
 let seen = null;   // id → JSON položky při posledním uložení
 const itemSig = x => { const { u, ...rest } = x; return JSON.stringify(rest); };
 function track() {
@@ -663,6 +664,35 @@ function renderAdd() {
 
 function parseAmount() { const n = parseFloat((entry.amount || '').replace(',', '.')); return n > 0 ? Math.round(n * 100) / 100 : 0; }
 
+/* ---------- předplatné a pravidelné platby ---------- */
+const FREQ = { w: 'týdně', m: 'měsíčně', q: 'čtvrtletně', y: 'ročně' };
+const FREQ_M = { m: 1, q: 3, y: 12 };
+/* nejbližší nezaplacený termín (čekající očekávaný výdaj), jinak další naplánovaný */
+const nextDue = r => S.expected.filter(e => e.recurringId === r.id).map(e => e.date).sort()[0] || r.next;
+const perMonth = r => r.every === 'w' ? expAmount(r) * 52 / 12 : expAmount(r) / FREQ_M[r.every];
+function nextDate(d, r) {
+  const dt = parseISO(d);
+  if (r.every === 'w') { dt.setDate(dt.getDate() + 7); return iso(dt); }
+  const b = new Date(dt.getFullYear(), dt.getMonth() + FREQ_M[r.every], 1);
+  const dim = new Date(b.getFullYear(), b.getMonth() + 1, 0).getDate();
+  return iso(new Date(b.getFullYear(), b.getMonth(), Math.min(r.day || dt.getDate(), dim)));
+}
+/* Každá platba, která spadne do aktuálního období nebo do data „musí vystačit“, se objeví v očekávaných výdajích.
+   ID je odvozené z platby a data, takže se na dvou zařízeních nezdvojí a zaplacená se znovu nevytvoří. */
+function syncRecurring() {
+  if (!S.recurring) return;
+  const hz = [period(0).end, S.account?.endDate || ''].sort().at(-1);
+  for (const r of S.recurring) {
+    let guard = 0;
+    while (r.next && r.next <= hz && guard++ < 60) {
+      const id = `r-${r.id}-${r.next}`;
+      if (!S.expected.some(e => e.id === id) && !S.deleted?.[id])
+        S.expected.push({ id, recurringId: r.id, desc: r.name, amount: r.amount, ...(r.orig ? { orig: { ...r.orig } } : {}), date: r.next, catId: r.catId });
+      r.next = nextDate(r.next, r);
+    }
+  }
+}
+
 /* Očekávaný výdaj → zaplacený výdaj. `money` = skutečně zaplacená částka (jinak plánovaná). */
 function payExpected(id, money = null) {
   const x = S.expected.find(e => e.id === id);
@@ -670,7 +700,7 @@ function payExpected(id, money = null) {
   const c = cat(x.catId) || activeCats().find(c => c.type === 'Rezerva') || activeCats()[0];
   const planned = { czk: expAmount(x), orig: x.orig ? { ...x.orig, ...toCZK(x.orig.amount, x.orig.cur)?.orig } : null };
   const m = money || planned;
-  const e = { id: uid(), amount: m.czk, ...(m.orig ? { orig: m.orig } : {}), catId: c.id, desc: x.desc, date: entry.date || todayISO(), ts: Date.now(), fromExpected: true,
+  const e = { id: uid(), amount: m.czk, ...(m.orig ? { orig: m.orig } : {}), catId: c.id, desc: x.desc, date: entry.date || todayISO(), ts: Date.now(), fromExpected: true, ...(x.recurringId ? { recurringId: x.recurringId } : {}),
     ...(entry.src === 'cash' ? { src: 'cash' } : {}) };
   S.expenses.push(e); S.expected = S.expected.filter(y => y.id !== x.id);
   entry.amount = ''; entry.date = null; entry.src = 'main';
@@ -886,7 +916,7 @@ function renderPlan() {
         ${slider('id="acc-days-sl" aria-label="Počet dní"', daysVal || (dayDiff(todayISO(), p.end) + 1), Math.max(62, daysVal || 0), 1, 1)}</div>
       <h2 style="margin-top:12px">Očekávané výdaje</h2>
       ${S.expected.length ? S.expected.map(x => `<div class="plan-row" style="grid-template-columns:1fr auto auto">
-        <button type="button" class="nm" data-exp-edit="${x.id}">${esc(x.desc)}<div class="sub">${x.date ? fmtDate(x.date) + ' · ' : ''}${x.orig ? origTxt(x.orig) + ' ≈ ' : ''}${kc(expAmount(x))}</div></button>
+        <button type="button" class="nm" data-exp-edit="${x.id}">${esc(x.desc)}<div class="sub">${x.recurringId ? 'pravidelná · ' : ''}${x.date ? fmtDate(x.date) + ' · ' : ''}${x.orig ? origTxt(x.orig) + ' ≈ ' : ''}${kc(expAmount(x))}</div></button>
         <button type="button" class="chip" data-exp-paid="${x.id}">Zaplaceno</button>
         <button type="button" class="icon-btn" style="font-size:20px" data-exp-del="${x.id}" aria-label="Odebrat">×</button></div>`).join('')
         : '<p class="small muted" style="margin:0">Nájem, předplatné, dárek… cokoli, co tě ještě čeká, než přijdou další peníze.</p>'}
@@ -896,6 +926,8 @@ function renderPlan() {
         <div class="btn-row"><button type="button" class="btn" id="replan">Přeplánovat rozpočet podle stavu účtu</button></div>
         <p class="small muted" style="margin:6px 0 0">Děje se samo, když změníš stav účtu, hotovosti nebo počet dní.</p>` : ''}
     </div>
+
+    ${recurringCard()}
 
     <div class="card">
       <h2>Příjem v období ${esc(p.label)}</h2>
@@ -984,6 +1016,9 @@ function renderPlan() {
   });
   $('#acc-end').onchange = e => { S.account.endDate = e.target.value || null; save(); const r = replanFromAccount(); renderPlan(); replanToast(r); };
   $('#exp-add').onclick = () => openExpectedSheet();
+  $('#rec-add').onclick = () => openRecurringSheet(null);
+  $$('[data-rec]').forEach(b => b.onclick = () => openRecurringSheet(b.dataset.rec));
+  $$('[data-rec-fit]').forEach(b => b.onclick = () => manualPlan(cat(b.dataset.recFit), +b.dataset.v));
   $('#replan')?.addEventListener('click', () => { const r = replanFromAccount(); renderPlan(); if (r && !r.changed) toast('Rozpočet už odpovídá stavu účtu'); else replanToast(r); });
   $$('[data-exp-edit]').forEach(b => b.onclick = () => openExpectedSheet(b.dataset.expEdit));
   $$('[data-exp-del]').forEach(b => b.onclick = () => { S.expected = S.expected.filter(x => x.id !== b.dataset.expDel); save(); renderPlan(); });
@@ -1046,6 +1081,61 @@ function manualPlan(c, v) {
   const r = setPlanManually(c, v);
   renderPlan();
   if (r && r.changed) { r.old = before; r.weights = wBefore; r.msg = `${esc(c.name)} ${kc(c.plan)}, ostatní kategorie dorovnány ve tvém poměru`; replanToast(r); }
+}
+
+function recurringCard() {
+  const list = [...S.recurring].sort((a, b) => nextDue(a).localeCompare(nextDue(b)));
+  const month = list.reduce((t, r) => t + perMonth(r), 0);
+  // fixní kategorie, jejichž rozpočet nesedí se součtem plateb
+  const byCat = {};
+  for (const r of list) byCat[r.catId] = (byCat[r.catId] || 0) + perMonth(r);
+  const fits = Object.entries(byCat).map(([id, v]) => [cat(id), Math.round(v / 10) * 10]).filter(([c, v]) => c && !c.archived && c.type === 'Fixní' && c.plan !== v);
+  return `<div class="card">
+    <div class="row"><h2>Předplatné a pravidelné platby</h2>${list.length ? `<span class="small muted">měsíčně ≈ ${kc(month)}</span>` : ''}</div>
+    ${list.length ? list.map(r => { const c = cat(r.catId); return `<button type="button" class="rec-row" data-rec="${r.id}">
+      ${badge({ ...(c || {}), name: r.name })}
+      <span class="nm">${esc(r.name)}<span class="sub">${FREQ[r.every]} · další ${fmtDate(nextDue(r))}${nextDue(r) < todayISO() ? ' (po splatnosti)' : ''}${c ? ' · ' + esc(c.name) : ''}</span></span>
+      <span class="amt">${r.orig ? origTxt(r.orig) : kc(r.amount)}${r.orig ? `<span class="sub">≈ ${kc(expAmount(r))}</span>` : ''}</span></button>`; }).join('')
+      : '<p class="small muted" style="margin:0">Spotify, telefon, nájem, taneční… Zadej je jednou a každá platba se sama objeví v očekávaných výdajích.</p>'}
+    ${list.length ? `<div class="row small muted" style="padding-top:8px"><span>Za rok celkem</span><span>${kc(month * 12)}</span></div>` : ''}
+    ${fits.map(([c, v]) => `<button type="button" class="chip" style="margin-top:8px" data-rec-fit="${c.id}" data-v="${v}">Nastavit rozpočet ${esc(c.name)} na ${kc(v)} (teď ${kc(c.plan)})</button>`).join('')}
+    <div class="btn-row"><button type="button" class="btn ghost" id="rec-add">Přidat pravidelnou platbu</button></div>
+  </div>`;
+}
+
+function openRecurringSheet(id) {
+  const fixed = activeCats().find(c => c.type === 'Fixní') || activeCats()[0];
+  const r = id ? S.recurring.find(x => x.id === id) : { name: '', amount: '', every: 'm', next: todayISO(), catId: fixed?.id };
+  const due = id ? nextDue(r) : r.next;
+  const paid = id ? S.expenses.filter(e => e.recurringId === id).sort((a, b) => b.date.localeCompare(a.date)) : [];
+  openSheet(`<h3>${id ? 'Upravit' : 'Nová'} pravidelná platba</h3>
+    <label>Název<input name="name" value="${esc(r.name)}" placeholder="např. Spotify, telefon, nájem" required></label>
+    ${moneyField('Částka', 'amount', r.orig ? r.orig.amount : r.amount, r.orig ? r.orig.cur : 'CZK')}
+    <label>Jak často</label>
+    <div class="type-pick">${Object.entries(FREQ).map(([k, t]) => `<label><input type="radio" name="every" value="${k}" ${k === r.every ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>
+    <div class="two"><label>Další platba<input name="next" type="date" value="${due}" required></label>
+    <label>Kategorie<select name="cat">${catOptions(r.catId)}</select></label></div>
+    <p class="small muted" style="margin:0">Platba se sama přidá do očekávaných výdajů, jakmile spadne do aktuálního období nebo do data, kdy ti peníze musí vystačit. Po zaplacení ji ťukneš na obrazovce Přidat a další termín se naplánuje sám.</p>
+    ${paid.length ? `<p class="small muted" style="margin:0">Naposledy zaplaceno ${fmtDate(paid[0].date)} (${kc(paid[0].amount)}), celkem ${paid.length}×.</p>` : ''}`,
+  async fd => {
+    const name = fd.get('name').trim(); if (!name) return false;
+    const m = await readField(fd, 'amount'); if (!m || !(m.czk > 0)) return false;
+    const next = fd.get('next') || todayISO();
+    const v = { name, amount: m.czk, orig: m.orig || undefined, every: fd.get('every') || 'm', next, day: parseISO(next).getDate(), catId: fd.get('cat') };
+    if (!v.orig) delete v.orig;
+    if (id) {
+      // čekající (nezaplacené) výskyty se vytvoří znovu podle nových údajů
+      S.expected = S.expected.filter(e => e.recurringId !== id);
+      Object.assign(r, v); if (!v.orig) delete r.orig;
+    } else S.recurring.push({ id: uid(), ...v });
+    save();
+    toast(id ? 'Pravidelná platba upravena' : `${esc(name)} přidáno – ${FREQ[v.every]}, další ${fmtDate(next)}`);
+  },
+  id ? () => {
+    S.recurring = S.recurring.filter(x => x.id !== id);
+    S.expected = S.expected.filter(e => e.recurringId !== id);
+    save(); toast('Pravidelná platba smazána');
+  } : null);
 }
 
 function suggestionTable(sg) {
