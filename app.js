@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.26.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.27.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -156,6 +156,7 @@ function load() {
   return migrate(defaults());
 }
 function migrate(s) {
+  if (s.settings && s.settings.wv !== 2) { for (const c of s.categories || []) if (c.type !== 'Fixní') c.w = c.plan; s.settings.wv = 2; }
   const d = defaults();
   s.settings = { ...d.settings, ...(s.settings || {}) };
   s.incomes ||= []; s.extraIncomes ||= []; s.categories ||= []; s.expenses ||= [];
@@ -481,10 +482,19 @@ function replanFromAccount(lock = null) {
     const c = cat(lock);
     if (c && c.type !== 'Fixní') { const r = Math.min(pool, rem(c)); setRem(c, r); pool -= r; dist = dist.filter(x => x.id !== c.id); }
   }
+  // Tvůj poměr platí pro celé částky kategorií (tak, jak je vidíš v rozdělení), ne pro zbytky po útratě.
+  // Kategorie nikdy nedostane méně, než kolik už je utracené + co v ní čeká k zaplacení.
   const w = c => Math.max(0, c.w ?? c.plan);
-  const W = dist.reduce((a, c) => a + w(c), 0);
   const fb = restTarget() || dist.find(x => x.type === 'Spoření');
-  dist.forEach(c => setRem(c, W ? pool * w(c) / W : (fb && c.id === fb.id ? pool : 0)));
+  let budget = pool + dist.reduce((a, c) => a + used(c), 0), free = dist.slice();
+  for (let guard = 0; guard < 20 && free.length; guard++) {
+    const W = free.reduce((a, c) => a + w(c), 0);
+    const share = c => W ? budget * w(c) / W : (fb && c.id === fb.id ? budget : 0);
+    const under = free.filter(c => share(c) < used(c));
+    if (!under.length) { free.forEach(c => { c.plan = Math.max(0, Math.round(share(c) / 10) * 10); }); break; }
+    under.forEach(c => { setRem(c, 0); budget -= used(c); });
+    free = free.filter(c => !under.includes(c));
+  }
   save();
   const changed = old.filter(([id, v]) => cat(id).plan !== v).length;
   return { old, changed, short };
@@ -493,13 +503,18 @@ function replanFromAccount(lock = null) {
 /* Tvůj poměr mezi kategoriemi (bez fixních). Pamatuje si ho každá ruční úprava částky;
    plánování ze stavu účtu pak peníze rozdělí přesně v tomto poměru. */
 function captureWeights() {
-  const acc = accountStatus();
-  const st = acc && !acc.ended ? stats(period(0)) : null;
   for (const c of activeCats()) {
     if (c.type === 'Fixní') { delete c.w; continue; }
-    c.w = st ? Math.max(0, c.plan - (st.byCat[c.id] || 0) - (st.expByCat[c.id] || 0)) : c.plan;
+    c.w = c.plan;
   }
 }
+/* Minimum kategorie = její očekávané výdaje v tomto období (zaplacené i nezaplacené). */
+function expMin(c, st = stats(period(0))) {
+  const paid = st.ex.filter(x => x.catId === c.id && x.fromExpected).reduce((a, x) => a + x.amount, 0);
+  const v = (st.expByCat[c.id] || 0) + paid;
+  return v > 0 ? Math.ceil(v / 10) * 10 : 0;
+}
+const minMsg = c => `${c.name}: míň než ${kc(expMin(c))} nejde – tolik v ní dělají očekávané výdaje.`;
 /* Ruční nastavení částky kategorie. Se zadaným stavem účtu se ostatní kategorie poměrně dorovnají. */
 /* Kategorie, která dostává, co zbyde z příjmu (výchozí: spoření). null = nechat nerozdělené. */
 function restTarget() {
@@ -514,16 +529,18 @@ function absorbRest() {
   if (acc && !acc.ended) return;
   const t = restTarget(); if (!t) return;
   const others = activeCats().filter(c => c.id !== t.id).reduce((a, c) => a + c.plan, 0);
-  t.plan = Math.max(0, Math.round((periodIncome(period(0)).total - others) / 10) * 10);
+  t.plan = Math.max(expMin(t), Math.round((periodIncome(period(0)).total - others) / 10) * 10);
 }
 function setPlanManually(c, v) {
   const old = c.plan;
+  const mn = expMin(c);
+  if (v < mn) { v = mn; setTimeout(() => toast(minMsg(c)), 0); }
   c.plan = Math.max(0, v);
   const acc = accountStatus(), t = restTarget();
   let r = null;
   if (t && t.id !== c.id) {
     // rozdíl jde z / do kategorie „Co zbyde, jde do“
-    if (acc && !acc.ended) { const tb = t.plan; t.plan = Math.max(0, t.plan - (c.plan - old)); r = { changed: t.plan !== tb ? 1 : 0, via: t }; }
+    if (acc && !acc.ended) { const tb = t.plan; t.plan = Math.max(expMin(t), t.plan - (c.plan - old)); r = { changed: t.plan !== tb ? 1 : 0, via: t }; }
     else absorbRest();
   } else if (acc && !acc.ended) r = replanFromAccount(c.type === 'Fixní' ? null : c.id);
   captureWeights(); save();
@@ -1011,7 +1028,7 @@ function renderPlan() {
     for (const [c, v] of cur) {
       const share = sum ? v / sum : 1 / cur.length;
       const used = (stP.byCat[c.id] || 0) + (stP.expByCat[c.id] || 0);
-      const np = Math.max(0, Math.round((used + T * share * Math.max(1, hz)) / 10) * 10);
+      const np = Math.max(expMin(c), Math.round((used + T * share * Math.max(1, hz)) / 10) * 10);
       delta += np - c.plan; c.plan = np;
     }
     if (t && !dayCats.some(c => c.id === t.id)) t.plan = Math.max(0, t.plan - delta);
@@ -1118,7 +1135,7 @@ function renderPlan() {
       ${sorted.map(c => `<div class="sl-row">
         <div class="sl-head cat-head">
           <button type="button" class="em" data-edit-cat="${c.id}">${badge(c)}</button>
-          <button type="button" class="nm" data-edit-cat="${c.id}">${esc(c.name)}<div class="sub">${esc(c.type)}${!accMode && restTarget()?.id === c.id ? ' · <b>dostává zbytek automaticky</b>' : ''}${PCT ? `<span data-kcv="${c.id}"> · ${kc(c.plan)}</span>` : ''}<span data-pd="${c.id}">${pdTxt(c, c.plan)}</span></div></button>
+          <button type="button" class="nm" data-edit-cat="${c.id}">${esc(c.name)}<div class="sub">${esc(c.type)}${!accMode && restTarget()?.id === c.id ? ' · <b>dostává zbytek automaticky</b>' : ''}${PCT ? `<span data-kcv="${c.id}"> · ${kc(c.plan)}</span>` : ''}<span data-pd="${c.id}">${pdTxt(c, c.plan)}</span>${expMin(c) ? `<span class="min-note"> · min. ${kc(expMin(c))} (očekávané)</span>` : ''}</div></button>
           <span class="num-unit"><input class="num" inputmode="decimal" data-plan="${c.id}" value="${PCT ? fmtNum(toPct(c.plan)) : c.plan}" ${!accMode && restTarget()?.id === c.id ? 'readonly' : ''}>${PCT ? '<i>%</i>' : ''}</span></div>
         ${PCT ? slider(`data-plan-sl="${c.id}" data-c="${colorOf(c)}" aria-label="${esc(c.name)} v procentech"`, toPct(c.plan), 100, 0, 0.5)
               : slider(`data-plan-sl="${c.id}" data-c="${colorOf(c)}" aria-label="${esc(c.name)}"`, c.plan, niceMax(Math.max(inc.total, c.plan)))}
@@ -1273,10 +1290,14 @@ function renderPlan() {
     el.style.setProperty('--c', el.dataset.c);
     const c = cat(el.dataset.planSl), field = $(`[data-plan="${c.id}"]`);
     // strop: víc, než kolik zbývá ve spoření (zbytkové kategorii), přidat nejde
-    const capKc = capFor(c);
+    const capKc = capFor(c), minKc = expMin(c);
     let warned = false;
     bindSlider(el, raw0 => {
       let raw = raw0;
+      if (minKc && (PCT ? fromPct(raw) : raw) < minKc) {
+        raw = PCT ? toPct(minKc) : minKc; el.value = raw; slFill(el);
+        if (!warned) { warned = true; if (navigator.vibrate) navigator.vibrate(20); toast(minMsg(c)); }
+      }
       if (capKc != null && (PCT ? fromPct(raw) : raw) > capKc) {
         raw = PCT ? toPct(capKc) : capKc; el.value = raw; slFill(el);
         if (!warned) { warned = true; if (navigator.vibrate) navigator.vibrate(20); toast(capMsg(c)); }
@@ -1297,7 +1318,7 @@ function renderPlan() {
       const pdi = $('#pd-target'); if (pdi) pdi.value = Math.round(pdTotal(live));
       const r = inc.total - cats.reduce((a, x) => a + (live[x.id] ?? x.plan), 0);
       if (!accMode) { const lbl = $('#rest-lbl'); lbl.textContent = restTxt(r); lbl.className = r < 0 ? 'bad' : 'muted'; }
-    }, raw => { warned = false; manualPlan(c, Math.min(capKc ?? Infinity, PCT ? fromPct(+el.value) : +el.value)); });
+    }, raw => { warned = false; manualPlan(c, Math.max(minKc, Math.min(capKc ?? Infinity, PCT ? fromPct(+el.value) : +el.value))); });
   });
   $$('[data-edit-cat]').forEach(b => b.onclick = () => openCategorySheet(b.dataset.editCat));
   $('#add-cat').onclick = () => openCategorySheet(null);

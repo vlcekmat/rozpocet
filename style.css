@@ -457,3 +457,5 @@ input:not([type=range]):not([type=radio]):not([type=checkbox]), select, textarea
 .src-seg button.on { color: var(--text); }
 .src-seg { background: var(--card); border: 1px solid var(--line, rgba(127,127,127,.25)); }
 .src-seg button.on { background: var(--accent); color: var(--accent-ink); }
+
+.min-note { color: var(--muted); }
