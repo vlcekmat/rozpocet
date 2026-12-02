@@ -5,25 +5,9 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.1';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
-/* Výška aplikace = skutečná výška obrazovky.
-   iPhone v režimu „přidáno na plochu“ s průhledným stavovým řádkem hlásí výšku okna menší
-   o stavový řádek, takže by spodní lišta skončila nad spodním okrajem. */
-function fitHeight() {
-  let h = window.innerHeight;
-  const iosStandalone = navigator.standalone === true;
-  if (iosStandalone) {
-    const portrait = window.matchMedia('(orientation: portrait)').matches;
-    const screenH = portrait ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
-    if (screenH > h && screenH - h < 120) h = screenH;   // doplní chybějící kus (stavový řádek)
-  }
-  document.documentElement.style.setProperty('--app-h', h + 'px');
-}
-fitHeight();
-window.addEventListener('resize', fitHeight);
-window.addEventListener('orientationchange', () => setTimeout(fitHeight, 300));
 const TYPES = ['Proměnlivé', 'Fixní', 'Zábava', 'Rezerva', 'Spoření'];
 const TYPE_HINT = {
   'Proměnlivé': 'běžné útraty – denní limit',
@@ -861,9 +845,9 @@ function renderPlan() {
         ${rest !== 0 && cats.some(c => c.type === 'Spoření') ? `<button type="button" class="btn ghost" id="rest-save">${rest > 0 ? 'Zbytek do spoření' : 'Srovnat spořením'}</button>` : ''}
       </div>
     </div>
-    <p class="version"><span id="sync-status"></span><br>Rozpočet · verze ${APP_VERSION}</p>`;
+    <p class="version"><span id="sync-status"></span><br>Rozpočet · verze ${APP_VERSION}<br><button type="button" class="chip" data-hard-reload style="margin-top:8px">Obnovit aplikaci</button></p>`;
 
-  updateSyncBadge();
+  updateSyncBadge(); bindHardReload();
   $$('[data-inc-name]').forEach(i => i.onchange = () => { S.incomes.find(x => x.id === i.dataset.incName).name = i.value; save(); });
   $$('[data-inc-amt]').forEach(i => i.onchange = async () => { const m = await moneyToCZK(i.value); if (!m) return renderPlan(); S.incomes.find(x => x.id === i.dataset.incAmt).amount = m.czk; save(); renderPlan(); });
   $$('[data-inc-del]').forEach(b => b.onclick = () => { S.incomes = S.incomes.filter(x => x.id !== b.dataset.incDel); save(); renderPlan(); });
@@ -1090,13 +1074,14 @@ function openSettings() {
     <label class="btn ghost" style="text-align:center;flex-direction:row;justify-content:center;color:var(--accent)">Načíst zálohu / import<input id="imp" type="file" accept="application/json,.json" class="visually-hidden"></label>
     ${S.categories.some(c => c.archived) ? `<details><summary class="small muted">Archivované kategorie</summary>${S.categories.filter(c => c.archived).map(c => `<div class="row small" style="padding:4px 0">${esc(c.name)}<button type="button" class="chip" data-unarch="${c.id}">Obnovit</button></div>`).join('')}</details>` : ''}
     <button type="button" class="btn danger" id="wipe">Smazat všechna data</button>
+    <button type="button" class="btn ghost" data-hard-reload>Obnovit aplikaci (načíst nejnovější verzi)</button>
     <p class="version" style="margin:4px 0 0">Verze ${APP_VERSION}${RATES ? ` · kurzy ze dne ${fmtDate(RATES.date)}` : ''}</p>`,
   fd => {
     s.startDay = Math.min(28, Math.max(1, parseInt(fd.get('startDay')) || 1));
     s.autoMonths = Math.min(12, Math.max(1, parseInt(fd.get('autoMonths')) || 3));
     save();
   });
-  updateSyncBadge();
+  updateSyncBadge(); bindHardReload();
   $('#sync-connect').onclick = async () => {
     const cfg = { repo: $('#sync-repo').value.trim().replace(/^https:\/\/github.com\//, '').replace(/\/$/, ''), token: $('#sync-token').value.trim() };
     if (!/^[\w.-]+\/[\w.-]+$/.test(cfg.repo) || !cfg.token) { toast('Vyplň repozitář (uživatel/název) a token'); return; }
@@ -1313,6 +1298,33 @@ function renderStats() {
   });
 }
 
+/* ---------- aktualizace aplikace ---------- */
+/* Zjistí verzi na serveru (obchází všechny cache). */
+async function latestVersion() {
+  const t = await (await fetch('app.js?check=' + Date.now(), { cache: 'no-store' })).text();
+  return t.match(/APP_VERSION = '([\d.]+)'/)?.[1] || null;
+}
+async function checkUpdate() {
+  try {
+    const v = await latestVersion();
+    const bar = $('#update-bar');
+    if (v && v !== APP_VERSION) {
+      bar.innerHTML = `<span>Je dostupná nová verze ${esc(v)}</span><button type="button" data-hard-reload>Obnovit</button>`;
+      bar.hidden = false; bindHardReload();
+    } else bar.hidden = true;
+  } catch {}
+}
+/* Natvrdo načte nejnovější verzi: zazálohuje, smaže cache aplikace a service worker, znovu načte.
+   Data (localStorage) zůstávají. */
+async function hardReload() {
+  toast('Načítám nejnovější verzi…');
+  try { if (syncOn()) await Promise.race([syncNow(), new Promise(r => setTimeout(r, 4000))]); } catch {}
+  try { for (const r of await navigator.serviceWorker?.getRegistrations?.() || []) await r.unregister(); } catch {}
+  try { for (const k of await caches.keys()) await caches.delete(k); } catch {}
+  location.replace(location.pathname + '?r=' + Date.now());
+}
+function bindHardReload() { $$('[data-hard-reload]').forEach(b => b.onclick = hardReload); }
+
 /* ---------- wiring ---------- */
 $$('.tabbar button').forEach(b => b.onclick = () => { viewOffset = 0; show(b.dataset.view); });
 $$('#keypad button').forEach(b => b.addEventListener('click', () => keypadPress(b.dataset.k)));
@@ -1340,6 +1352,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { if (syncOn()) syncNow(); return; }                 // odchod z aplikace → hned zálohuj
   S = load(); resetSeen(); autoRollover(); render(); fetchRates().then(() => view === 'add' && updateConv());
   if (syncOn()) syncNow();                                                   // návrat → stáhni změny z jiných zařízení
+  checkUpdate();
 });
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -1348,5 +1361,7 @@ resetSeen();
 autoRollover();
 save();   // zapíše dnešní stav účtů pro graf vývoje
 if (syncOn()) syncNow();
+checkUpdate();
+if (location.search.includes('r=')) history.replaceState(null, '', location.pathname);   // uklidit adresu po obnovení
 const startView = new URLSearchParams(location.search).get('v');
 show(['overview', 'history', 'stats', 'plan'].includes(startView) ? startView : 'add');
