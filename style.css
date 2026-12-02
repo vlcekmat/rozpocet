@@ -364,3 +364,6 @@ html { background: var(--bg); }
 .per-day { background: var(--accent-soft); border-radius: 12px; padding: 10px 12px; margin: 4px 0 6px; font-size: 14px; }
 .per-day b { color: var(--accent); }
 .sl-head .sub b { color: var(--ink); font-weight: 600; }
+
+#today-left { text-align: right; }
+.tl-sub { display: block; font-size: 11px; color: var(--muted); }

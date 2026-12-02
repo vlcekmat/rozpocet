@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.12.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.13.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -346,7 +346,7 @@ function stats(p) {
   const expByCat = {};
   for (const x of S.expected) if (x.date ? inPeriod(p, x.date) : p.offset === 0) expByCat[x.catId] = (expByCat[x.catId] || 0) + expAmount(x);
   const expected = Object.values(expByCat).reduce((a, v) => a + v, 0);
-  return { ex, byCat, spent, daysLeft, elapsedFrac, expByCat, expected };
+  return { ex, byCat, spent, daysLeft, elapsedFrac, expByCat, expected, cur: p.offset === 0 };
 }
 
 /* ---------- účty: běžný účet, hotovost, spořicí účet ---------- */
@@ -393,13 +393,22 @@ function accountStatus() {
 }
 
 /* Kolik můžeš dnes utratit v kategorii (pro Proměnlivé: zbytek / zbývající dny). */
+/* Na kolik dní se denní limity počítají: do konce období, nebo dřív, pokud peníze z účtu musí vystačit jen
+   do dřívějšího data (např. výplaty). Když musí vystačit déle než do konce období, plán ze stavu účtu už na toto
+   období dal jen poměrnou část, takže dělit zbývajícími dny období vychází stejně. */
+function horizonDays(st) {
+  if (!st.cur) return st.daysLeft;
+  const acc = accountStatus();
+  return acc && !acc.ended && acc.daysLeft < st.daysLeft ? acc.daysLeft : st.daysLeft;
+}
 function dailyLeft(c, st) {
   const left = c.plan - (st.byCat[c.id] || 0) - (st.expByCat?.[c.id] || 0);   // počítá i s očekávanými výdaji
-  if (c.type !== 'Proměnlivé' || !st.daysLeft) return null;
+  const days = horizonDays(st);
+  if (c.type !== 'Proměnlivé' || !days) return null;
   const today = todayISO();
   const spentToday = st.ex.filter(x => x.catId === c.id && x.date === today).reduce((a, x) => a + x.amount, 0);
   // limit na dnešek = (zbytek + co jsem dnes už utratil) / zbývající dny − dnešní útrata
-  return (left + spentToday) / st.daysLeft - spentToday;
+  return (left + spentToday) / days - spentToday;
 }
 
 /* ---------- přeplánování podle stavu účtu ----------
@@ -614,7 +623,10 @@ function renderAdd() {
   const tl = $('#today-left');
   const acc = accountStatus();
   if (acc && !acc.ended) {
-    tl.innerHTML = acc.todayLeft < 0 ? `Dnes přes o <b class="bad">${kc(-acc.todayLeft)}</b>` : `Dnes ještě: <b>${kc(acc.todayLeft)}</b>`;
+    // stejný základ jako tlačítka kategorií, ale nikdy víc, než dovolí stav účtu
+    const sum = daily.length ? Math.min(daily.reduce((a, b) => a + b, 0), acc.todayLeft) : acc.todayLeft;
+    tl.innerHTML = (sum < 0 ? `Dnes přes o <b class="bad">${kc(-sum)}</b>` : `Dnes ještě: <b>${kc(sum)}</b>`)
+      + `<span class="tl-sub">vystačit do ${fmtDate(acc.endDate)} · ${daysTxt(acc.daysLeft)}</span>`;
   } else if (daily.length) {
     const sum = daily.reduce((a, b) => a + b, 0);
     tl.innerHTML = `Dnes ještě: <b class="${sum < 0 ? 'bad' : ''}">${kc(sum)}</b>`;
@@ -907,9 +919,10 @@ function renderPlan() {
 
   const stP = stats(p);
   const DAILY = ['Proměnlivé', 'Zábava'];
-  const pdOf = (c, v) => Math.max(0, v - (stP.byCat[c.id] || 0) - (stP.expByCat[c.id] || 0)) / Math.max(1, stP.daysLeft);
+  const hz = horizonDays(stP);
+  const pdOf = (c, v) => Math.max(0, v - (stP.byCat[c.id] || 0) - (stP.expByCat[c.id] || 0)) / Math.max(1, hz);
   const pdTxt = (c, v) => DAILY.includes(c.type) ? ` · <b>${kc(pdOf(c, v))} na den</b>` : '';
-  const pdTotal = vals => cats.filter(c => DAILY.includes(c.type)).reduce((t, c) => t + pdOf(c, vals[c.id] ?? c.plan), 0);
+  const pdTotal = vals => cats.filter(c => c.type === 'Proměnlivé').reduce((t, c) => t + pdOf(c, vals[c.id] ?? c.plan), 0);
   const a = S.account;
   const acc = accountStatus();
   const daysVal = a.endDate && todayISO() <= a.endDate ? dayDiff(todayISO(), a.endDate) + 1 : '';
@@ -935,7 +948,7 @@ function renderPlan() {
         : '<p class="small muted" style="margin:0">Nájem, předplatné, dárek… cokoli, co tě ještě čeká, než přijdou další peníze.</p>'}
       <div class="btn-row"><button type="button" class="btn ghost" id="exp-add">Přidat očekávaný výdaj</button></div>
       ${acc ? `<div class="row" style="margin-top:12px"><span>Účet + hotovost ${kc(acc.current)} − očekávané ${kc(acc.expected)}</span></div>
-        <div class="row"><b>Můžeš utratit za den</b><b id="acc-perday" class="${acc.perDay < 0 ? 'bad' : 'good'}">${kc(acc.perDay)}</b></div>
+        <div class="row"><span>Všechny volné peníze na den<span class="sub" style="display:block;font-size:12px;color:var(--muted)">včetně spoření a rezervy – kolik můžeš utrácet podle plánu, ukazuje rozpočet kategorií níž</span></span><b id="acc-perday" class="${acc.perDay < 0 ? 'bad' : 'good'}">${kc(acc.perDay)}</b></div>
         <div class="btn-row"><button type="button" class="btn" id="replan">Přeplánovat rozpočet podle stavu účtu</button></div>
         <p class="small muted" style="margin:6px 0 0">Děje se samo, když změníš stav účtu, hotovosti nebo počet dní.</p>` : ''}
     </div>
@@ -978,7 +991,7 @@ function renderPlan() {
     <div class="card">
       <div class="row"><h2>Rozpočet kategorií</h2><span id="rest-lbl" class="small ${rest < 0 ? 'bad' : 'muted'}">${restTxt(rest)}</span></div>
       <div class="donut-wrap" id="donut"></div>
-      <div class="row per-day"><span>Na běžné útraty${stP.daysLeft ? ` (zbývá ${daysTxt(stP.daysLeft)})` : ''}</span><b id="pd-total">${kc(pdTotal({}))} na den</b></div>
+      <div class="row per-day"><span>Na běžné útraty${(() => { const ac = accountStatus(); return ac && !ac.ended ? ` (do ${fmtDate(ac.endDate)}, ${daysTxt(ac.daysLeft)})` : hz ? ` (zbývá ${daysTxt(hz)})` : ''; })()}</span><b id="pd-total">${kc(pdTotal({}))} na den</b></div>
       <p class="small muted" style="margin:6px 0 2px">Posuň jezdcem, nebo ťukni na částku a napiš ji přesně. Ťuknutím na název kategorii upravíš.</p>
       ${sorted.map(c => `<div class="sl-row">
         <div class="sl-head cat-head">
