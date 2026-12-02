@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.20.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.21.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -31,7 +31,7 @@ const TYPE_HINT = {
   'Fixní': 'pevná částka (předplatné, lekce)',
   'Zábava': 'koníčky, měsíční strop',
   'Rezerva': 'dárky, léky, nečekané',
-  'Spoření': 'dostane zbytek příjmu',
+  'Spoření': 'peníze stranou – výdaj v této kategorii se připíše na spořicí účet',
 };
 const DAY_MS = 86400000;
 
@@ -472,7 +472,8 @@ function replanFromAccount(lock = null) {
   }
   const w = c => Math.max(0, c.w ?? c.plan);
   const W = dist.reduce((a, c) => a + w(c), 0);
-  dist.forEach(c => setRem(c, W ? pool * w(c) / W : (c.type === 'Spoření' ? pool / Math.max(1, dist.filter(x => x.type === 'Spoření').length) : 0)));
+  const fb = restTarget() || dist.find(x => x.type === 'Spoření');
+  dist.forEach(c => setRem(c, W ? pool * w(c) / W : (fb && c.id === fb.id ? pool : 0)));
   save();
   const changed = old.filter(([id, v]) => cat(id).plan !== v).length;
   return { old, changed, short };
@@ -505,11 +506,15 @@ function absorbRest() {
   t.plan = Math.max(0, Math.round((periodIncome(period(0)).total - others) / 10) * 10);
 }
 function setPlanManually(c, v) {
+  const old = c.plan;
   c.plan = Math.max(0, v);
-  const acc = accountStatus();
+  const acc = accountStatus(), t = restTarget();
   let r = null;
-  if (acc && !acc.ended) r = replanFromAccount(c.type === 'Fixní' ? null : c.id);
-  else if (restTarget()?.id !== c.id) absorbRest();
+  if (t && t.id !== c.id) {
+    // rozdíl jde z / do kategorie „Co zbyde, jde do“
+    if (acc && !acc.ended) { const tb = t.plan; t.plan = Math.max(0, t.plan - (c.plan - old)); r = { changed: t.plan !== tb ? 1 : 0, via: t }; }
+    else absorbRest();
+  } else if (acc && !acc.ended) r = replanFromAccount(c.type === 'Fixní' ? null : c.id);
   captureWeights(); save();
   return r;
 }
@@ -540,7 +545,7 @@ function suggestPlan() {
   const rows = cats.map(c => {
     const avg = (sums[c.id] || 0) * scale;
     let next;
-    if (c.type === 'Spoření') next = null;          // dopočítá se
+    if (c.id === restTarget()?.id) next = null;      // „Co zbyde, jde do“ – dopočítá se
     else if (!sums[c.id]) next = c.plan;            // bez historie → necháme, jak je
     else if (c.type === 'Fixní' || c.type === 'Rezerva') next = Math.max(c.plan, round50(avg)); // polštář nesnižujeme
     else next = round50(avg);
@@ -1072,7 +1077,7 @@ function renderPlan() {
       </div>`).join('')}
       <div class="btn-row">
         <button type="button" class="btn ghost" id="add-cat">Nová kategorie</button>
-        ${rest !== 0 && cats.some(c => c.type === 'Spoření') ? `<button type="button" class="btn ghost" id="rest-save">${rest > 0 ? 'Zbytek do spoření' : 'Srovnat spořením'}</button>` : ''}
+        ${rest !== 0 && !accMode && !restTarget() && cats.some(c => c.type === 'Spoření') ? `<button type="button" class="btn ghost" id="rest-save">${rest > 0 ? 'Zbytek do spoření' : 'Srovnat spořením'}</button>` : ''}
       </div>
     </div>
     <p class="version"><span id="sync-status"></span><br>Rozpočet · verze ${APP_VERSION}<br><button type="button" class="chip" data-hard-reload style="margin-top:8px">Obnovit aplikaci</button></p>`;
@@ -1171,8 +1176,8 @@ function renderPlan() {
     manualPlan(c, want);
   });
   $('#rest-to').onchange = e => { S.settings.restTo = e.target.value; absorbRest(); captureWeights(); save(); renderPlan(); };
-  const tgt = !accMode ? restTarget() : null;
-  if (tgt) { const sl = $(`[data-plan-sl="${tgt.id}"]`); if (sl) sl.disabled = true; }
+  const tgt = restTarget();
+  if (tgt && !accMode) { const sl = $(`[data-plan-sl="${tgt.id}"]`); if (sl) sl.disabled = true; }
   $$('[data-unit]').forEach(b => b.onclick = () => { S.settings.splitUnit = b.dataset.unit; save(); renderPlan(); });
   // koláč rozdělení příjmu – během posouvání se překresluje živě
   const live = {}; let picked = null;
@@ -1219,7 +1224,7 @@ function renderPlan() {
       const v = PCT ? fromPct(raw) : raw;
       field.value = PCT ? fmtNum(raw) : v; live[c.id] = v;
       if (tgt && tgt.id !== c.id) {
-        const tv = Math.max(0, Math.round((inc.total - cats.filter(x => x.id !== tgt.id).reduce((a, x) => a + (live[x.id] ?? x.plan), 0)) / 10) * 10);
+        const tv = Math.max(0, tgt.plan - (v - c.plan));
         live[tgt.id] = tv;
         const tf = $(`[data-plan="${tgt.id}"]`), ts = $(`[data-plan-sl="${tgt.id}"]`);
         if (tf) tf.value = PCT ? fmtNum(toPct(tv)) : tv;
@@ -1250,7 +1255,7 @@ function manualPlan(c, v) {
   const before = activeCats().map(x => [x.id, x.plan]), wBefore = activeCats().map(x => [x.id, x.w]);
   const r = setPlanManually(c, v);
   renderPlan();
-  if (r && r.changed) { r.old = before; r.weights = wBefore; r.msg = `${esc(c.name)} ${kc(c.plan)}, ostatní kategorie dorovnány ve tvém poměru`; replanToast(r); }
+  if (r && r.changed) { r.old = before; r.weights = wBefore; r.msg = r.via ? `${esc(c.name)} ${kc(c.plan)} · ${esc(r.via.name)} ${kc(r.via.plan)}` : `${esc(c.name)} ${kc(c.plan)}, ostatní kategorie dorovnány ve tvém poměru`; replanToast(r); }
 }
 
 /* ---------- kalkulačka čisté mzdy (ČR, sazby 2026) ---------- */
@@ -1409,8 +1414,8 @@ function suggestionTable(sg) {
   if (!sg.ok) return `<p class="small warn">${esc(sg.reason)}</p>`;
   return `<table class="suggest" style="margin-top:12px">
     <tr><th>Kategorie</th><th>Průměr</th><th>Teď</th><th>Návrh</th></tr>
-    ${sg.rows.map(r => `<tr><td>${esc(r.c.name)}</td><td class="muted">${r.c.type === 'Spoření' ? '–' : kc(r.avg)}</td><td>${kc(r.old)}</td>
-      <td class="${r.next > r.old ? (r.c.type === 'Spoření' ? 'down' : 'up') : r.next < r.old ? (r.c.type === 'Spoření' ? 'up' : 'down') : ''}"><b>${kc(r.next)}</b></td></tr>`).join('')}
+    ${sg.rows.map(r => `<tr><td>${esc(r.c.name)}</td><td class="muted">${r.c.id === restTarget()?.id ? 'zbytek' : kc(r.avg)}</td><td>${kc(r.old)}</td>
+      <td class="${r.next > r.old ? (r.c.id === restTarget()?.id ? 'down' : 'up') : r.next < r.old ? (r.c.id === restTarget()?.id ? 'up' : 'down') : ''}"><b>${kc(r.next)}</b></td></tr>`).join('')}
   </table>
   <p class="small muted">Spočítáno z ${sg.span} dní zápisů, přepočteno na délku období.${sg.fewData ? ' <span class="warn">Málo dat – návrh je jen orientační.</span>' : ''}${sg.overBy ? ` <span class="bad">Fixní položky přesahují příjem o ${kc(sg.overBy)}.</span>` : ''}</p>
   <div class="btn-row"><button type="button" class="btn" id="sg-apply">Použít návrh</button><button type="button" class="btn ghost" id="sg-cancel">Zrušit</button></div>`;
