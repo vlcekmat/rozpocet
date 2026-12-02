@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.29.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.30.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -1056,81 +1056,55 @@ function renderPlan() {
   const acc = accountStatus();
   const endE = effEnd(a), autoE = endE !== a.endDate;
   const daysVal = dayDiff(todayISO(), endE) + 1;
-  $('#plan-body').innerHTML = `
+  const accountCard = `
     <div class="card">
-      <h2>Stav peněz</h2>
-      <p class="small muted" style="margin:0 0 6px">Zadej, kolik máš teď na účtech a v hotovosti. Každý další zapsaný výdaj, přesun i spoření se započítá automaticky. Když se stav rozejde se skutečností, prostě ho přepiš.</p>
-      ${['main', 'cash', 'savings'].map(k => { const o = accObj(k), b = balanceOf(k); const mx = niceMax(Math.max(k === 'cash' ? 10000 : k === 'main' ? 50000 : 100000, (b || 0) * 1.5)); return `<div class="sl-row">
+      <h2>Stav účtu</h2>
+      <p class="small muted" style="margin:0 0 6px">Výdaje se odečítají samy – přepiš, jen když se to rozejde s bankou.</p>
+      ${['main', 'cash'].map(k => { const o = accObj(k), b = balanceOf(k); const mx = niceMax(Math.max(k === 'cash' ? 10000 : k === 'main' ? 50000 : 100000, (b || 0) * 1.5)); return `<div class="sl-row">
         <div class="sl-head"><span class="nm">${ACC_NAMES[k]}<div class="sub">${o.balance != null ? 'opraveno ' + fmtDay(o.setDate).toLowerCase() : 'nezadáno'}</div></span>
         <input class="num" inputmode="decimal" data-bal="${k}" value="${b == null ? '' : fmtNum(b)}" placeholder="Kč"></div>
         ${slider(`data-bal-sl="${k}" aria-label="${ACC_NAMES[k]}"`, Math.max(0, b || 0), mx)}</div>`; }).join('')}
-      <div class="btn-row"><button type="button" class="btn ghost" id="tr-atm">Výběr hotovosti</button><button type="button" class="btn ghost" id="tr-any">Přesun mezi účty</button></div>
-      <h2 style="margin-top:12px">Hotovost v cizí měně</h2>
-      ${Object.keys(S.fxCash).length ? Object.keys(S.fxCash).sort().map(cur => { const v = fxBalance(cur), cz = toCZK(v, cur); return `<div class="plan-row" style="grid-template-columns:1fr auto">
-        <button type="button" class="nm" data-fx-edit="${cur}">${fxTxt(v, cur)}<div class="sub">${cz ? '≈ ' + kc(cz.czk) + ' podle dnešního kurzu' : esc(curName(cur))}</div></button>
-        <button type="button" class="chip" data-fx-ex="${cur}" ${v > 0 ? '' : 'disabled'}>Rozměnit / vložit</button></div>`; }).join('')
-        + `<p class="small muted" style="margin:2px 0 0">Do peněz na utrácení se nepočítá, dokud ji nerozměníš nebo nevložíš na účet.</p>`
-        : '<p class="small muted" style="margin:0">Eura z dovolené, dolary v šuplíku… Evidují se zvlášť a do peněz na utrácení se započtou, až je rozměníš nebo vložíš do bankomatu.</p>'}
-      <div class="btn-row"><button type="button" class="btn ghost" id="fx-add">Přidat cizí měnu</button></div>
-      <h2 style="margin-top:12px">Musí to vystačit</h2>
-      <div class="sl-row">
-        <div class="sl-head"><span class="nm"><b id="days-lbl">${autoE ? 'Do výplaty · ' : ''}${daysTxt(daysVal)}</b><div class="sub" id="days-sub">do ${fmtDate(endE)} včetně${autoE ? ' – po výplatě se samo posune na další' : ''}</div></span>
-        <label class="date-pick">Datum<input type="date" id="acc-end" value="${a.endDate || ''}"></label></div>
-        ${!autoE ? `<button type="button" class="chip" id="acc-payday">Do výplaty (${fmtDate(payEnd())}), posouvat samo</button>` : ''}
-        ${slider('id="acc-days-sl" aria-label="Počet dní"', daysVal, Math.max(62, daysVal), 1, 1)}</div>
-      <label class="check-row"><input type="checkbox" id="pay-in" ${S.settings.payIn !== false ? 'checked' : ''}><span>V den výplaty připsat čistý příjem (${kc(recurringIncome())}) na běžný účet automaticky<span class="sub">Do té doby se denní rozpočet počítá jen z peněz, které teď opravdu máš.</span></span></label>
-      <h2 style="margin-top:12px">Očekávané výdaje</h2>
+      ${acc ? `<div class="row" style="margin-top:12px"><span>Účet + hotovost ${kc(acc.current)} − očekávané ${kc(acc.expected)}</span></div>
+        <div class="row"><span>Všechny volné peníze na den<span class="sub" style="display:block;font-size:12px;color:var(--muted)">včetně spoření a rezervy</span></span><b id="acc-perday" class="${acc.perDay < 0 ? 'bad' : 'good'}">${kc(acc.perDay)}</b></div>
+        <div class="btn-row"><button type="button" class="btn" id="replan">Přeplánovat rozpočet podle stavu účtu</button></div>` : ''}
+    </div>`;
+  const expectedCard = `
+    <div class="card">
+      <h2>Očekávané výdaje</h2>
       ${S.expected.length ? S.expected.map(x => `<div class="plan-row" style="grid-template-columns:1fr auto auto">
         <button type="button" class="nm" data-exp-edit="${x.id}">${esc(x.desc)}<div class="sub"><span class="${x.date && x.date < todayISO() ? 'warn' : ''}">${x.date && x.date < todayISO() ? 'po splatnosti' : 'čeká na zaplacení'}</span>${x.date ? ' · ' + fmtDate(x.date) : ''} · ${x.orig ? origTxt(x.orig) + ' ≈ ' : ''}${kc(expAmount(x))}${x.recurringId ? ' · pravidelná' : ''}</div></button>
         <button type="button" class="chip" data-exp-paid="${x.id}">Zaplatit</button>
         <button type="button" class="icon-btn" style="font-size:20px" data-exp-del="${x.id}" aria-label="Odebrat">×</button></div>`).join('')
         : '<p class="small muted" style="margin:0">Nájem, předplatné, dárek… cokoli, co tě ještě čeká, než přijdou další peníze.</p>'}
       <div class="btn-row"><button type="button" class="btn ghost" id="exp-add">Přidat očekávaný výdaj</button></div>
-      ${acc ? `<div class="row" style="margin-top:12px"><span>Účet + hotovost ${kc(acc.current)} − očekávané ${kc(acc.expected)}</span></div>
-        <div class="row"><span>Všechny volné peníze na den<span class="sub" style="display:block;font-size:12px;color:var(--muted)">včetně spoření a rezervy – kolik můžeš utrácet podle plánu, ukazuje rozpočet kategorií níž</span></span><b id="acc-perday" class="${acc.perDay < 0 ? 'bad' : 'good'}">${kc(acc.perDay)}</b></div>
-        <div class="btn-row"><button type="button" class="btn" id="replan">Přeplánovat rozpočet podle stavu účtu</button></div>
-        <p class="small muted" style="margin:6px 0 0">Děje se samo, když změníš stav účtu, hotovosti nebo počet dní.</p>` : ''}
-    </div>
-
-    ${recurringCard()}
-
+    </div>`;
+  const daysPart = `
+      <h2>Musí to vystačit</h2>
+      <div class="sl-row">
+        <div class="sl-head"><span class="nm"><b id="days-lbl">${autoE ? 'Do výplaty · ' : ''}${daysTxt(daysVal)}</b><div class="sub" id="days-sub">do ${fmtDate(endE)} včetně${autoE ? ' – po výplatě se samo posune na další' : ''}</div></span>
+        <label class="date-pick">Datum<input type="date" id="acc-end" value="${a.endDate || ''}"></label></div>
+        ${!autoE ? `<button type="button" class="chip" id="acc-payday">Do výplaty (${fmtDate(payEnd())}), posouvat samo</button>` : ''}
+        ${slider('id="acc-days-sl" aria-label="Počet dní"', daysVal, Math.max(62, daysVal), 1, 1)}</div>
+      <label class="check-row"><input type="checkbox" id="pay-in" ${S.settings.payIn !== false ? 'checked' : ''}><span>V den výplaty připsat čistý příjem (${kc(recurringIncome())}) na běžný účet automaticky<span class="sub">Do té doby se denní rozpočet počítá jen z peněz, které teď opravdu máš.</span></span></label>
+`;
+  const otherMoneyCard = `
     <div class="card">
-      <h2>Příjem v období ${esc(p.label)}</h2>
-      <div class="plan-row" style="grid-template-columns:1fr 130px">
-        <span class="nm">Výplata chodí<div class="sub">další ${fmtDate(period(1).start)} · od tohoto dne začíná každé období rozpočtu</div></span>
-        <select class="num" id="pay-day" aria-label="Den výplaty v měsíci">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}" ${S.settings.startDay === i + 1 ? 'selected' : ''}>${i + 1}. den${i >= 28 ? ' (nebo poslední)' : ''}</option>`).join('')}</select>
-      </div>
-      <div class="plan-row" style="grid-template-columns:1fr 130px">
-        <span class="nm">Příjem tento měsíc<div class="sub">${inc.manual ? 'nastaveno ručně' : 'podle pravidelného příjmu'}</div></span>
-        <input class="num" inputmode="decimal" id="period-inc" value="${inc.base}">
-      </div>
-      ${slider('id="period-inc-sl" aria-label="Příjem tento měsíc"', inc.base, niceMax(Math.max(40000, inc.base * 1.5)), 0, 500)}
-      ${inc.manual ? `<button type="button" class="chip" id="period-inc-reset">Vrátit na pravidelný (${kc(recurringIncome())})</button>` : ''}
-      ${inc.extra ? `<div class="row small muted" style="padding-top:6px"><span>+ jednorázové příjmy v tomto období</span><span>${kc(inc.extra)}</span></div>` : ''}
-      <div class="row" style="margin-top:10px"><b>K rozdělení</b><b>${kc(inc.total)}</b></div>
-      <details style="margin-top:10px"><summary class="small muted">Pravidelný příjem (výchozí pro každý měsíc): ${kc(recurringIncome())}</summary>
-      ${S.incomes.map(i => `<div class="plan-row" style="grid-template-columns:1fr 120px 34px">
-        <input class="num" style="text-align:left" data-inc-name="${i.id}" value="${esc(i.name)}">
-        <input class="num" inputmode="decimal" data-inc-amt="${i.id}" value="${i.amount}">
-        <button type="button" class="icon-btn" style="font-size:18px" data-inc-del="${i.id}" aria-label="Odebrat">×</button></div>`).join('')}
-      <div class="btn-row"><button type="button" class="btn ghost" id="add-inc">Přidat pravidelný příjem</button></div>
-      </details>
-      <div class="btn-row"><button type="button" class="btn ghost" id="add-extra">Přidat jednorázový příjem</button></div>
-      <button type="button" class="pc-open" id="pay-calc"><b>Kalkulačka čisté mzdy</b><span class="small muted">Kolik ti z hrubé mzdy opravdu přijde na účet? Provede tě daněmi a pojištěním krok po kroku.</span></button>
-    </div>
-
-    <div class="card">
-      <h2>Jak plánovat</h2>
-      <div class="seg">
-        <button type="button" data-mode="manual" class="${mode === 'manual' ? 'on' : ''}">Ručně</button>
-        <button type="button" data-mode="auto" class="${mode === 'auto' ? 'on' : ''}">Automaticky</button>
-      </div>
-      <p class="small muted" style="margin:8px 0 0">${mode === 'auto'
-        ? `Na začátku každého období se plán sám přepočítá podle průměru tvých výdajů za poslední ${S.settings.autoMonths} měsíce. Fixní položky zůstanou, spoření dostane zbytek. Částky můžeš i tak upravit ručně níže.`
-        : 'Částky nastavuješ sám/sama. Návrh z historie si můžeš kdykoli nechat spočítat tlačítkem.'}</p>
-      <div class="btn-row"><button type="button" class="btn" id="suggest">Navrhnout z historie</button></div>
-      ${sg ? suggestionTable(sg) : ''}
-    </div>
+      <h2>Spoření a další peníze</h2>
+      ${['savings'].map(k => { const o = accObj(k), b = balanceOf(k); const mx = niceMax(Math.max(k === 'cash' ? 10000 : k === 'main' ? 50000 : 100000, (b || 0) * 1.5)); return `<div class="sl-row">
+        <div class="sl-head"><span class="nm">${ACC_NAMES[k]}<div class="sub">${o.balance != null ? 'opraveno ' + fmtDay(o.setDate).toLowerCase() : 'nezadáno'}</div></span>
+        <input class="num" inputmode="decimal" data-bal="${k}" value="${b == null ? '' : fmtNum(b)}" placeholder="Kč"></div>
+        ${slider(`data-bal-sl="${k}" aria-label="${ACC_NAMES[k]}"`, Math.max(0, b || 0), mx)}</div>`; }).join('')}
+      <div class="btn-row"><button type="button" class="btn ghost" id="tr-atm">Výběr hotovosti</button><button type="button" class="btn ghost" id="tr-any">Přesun mezi účty</button></div>
+      <h2 style="margin-top:14px">Hotovost v cizí měně</h2>
+      ${Object.keys(S.fxCash).length ? Object.keys(S.fxCash).sort().map(cur => { const v = fxBalance(cur), cz = toCZK(v, cur); return `<div class="plan-row" style="grid-template-columns:1fr auto">
+        <button type="button" class="nm" data-fx-edit="${cur}">${fxTxt(v, cur)}<div class="sub">${cz ? '≈ ' + kc(cz.czk) + ' podle dnešního kurzu' : esc(curName(cur))}</div></button>
+        <button type="button" class="chip" data-fx-ex="${cur}" ${v > 0 ? '' : 'disabled'}>Rozměnit / vložit</button></div>`; }).join('')
+        + `<p class="small muted" style="margin:2px 0 0">Do peněz na utrácení se nepočítá, dokud ji nerozměníš nebo nevložíš na účet.</p>`
+        : '<p class="small muted" style="margin:0">Eura z dovolené, dolary v šuplíku… Evidují se zvlášť a do peněz na utrácení se započtou, až je rozměníš nebo vložíš do bankomatu.</p>'}
+      <div class="btn-row"><button type="button" class="btn ghost" id="fx-add">Přidat cizí měnu</button></div>
+    </div>`;
+  $('#plan-body').innerHTML = `
+    ${accountCard}
 
     <div class="card">
       <div class="row"><h2>Rozpočet kategorií</h2><div class="seg seg-mini"><button type="button" data-unit="kc" class="${PCT ? '' : 'on'}">Kč</button><button type="button" data-unit="pct" class="${PCT ? 'on' : ''}">%</button></div></div>
@@ -1159,6 +1133,50 @@ function renderPlan() {
         <button type="button" class="btn ghost" id="add-cat">Nová kategorie</button>
         ${rest !== 0 && !accMode && !restTarget() && cats.some(c => c.type === 'Spoření') ? `<button type="button" class="btn ghost" id="rest-save">${rest > 0 ? 'Zbytek do spoření' : 'Srovnat spořením'}</button>` : ''}
       </div>
+    </div>
+
+    ${expectedCard}
+    ${recurringCard()}
+
+    <div class="card">
+      <h2>Příjem v období ${esc(p.label)}</h2>
+      <div class="plan-row" style="grid-template-columns:1fr 130px">
+        <span class="nm">Výplata chodí<div class="sub">další ${fmtDate(period(1).start)} · od tohoto dne začíná každé období rozpočtu</div></span>
+        <select class="num" id="pay-day" aria-label="Den výplaty v měsíci">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}" ${S.settings.startDay === i + 1 ? 'selected' : ''}>${i + 1}. den${i >= 28 ? ' (nebo poslední)' : ''}</option>`).join('')}</select>
+      </div>
+      <div class="plan-row" style="grid-template-columns:1fr 130px">
+        <span class="nm">Příjem tento měsíc<div class="sub">${inc.manual ? 'nastaveno ručně' : 'podle pravidelného příjmu'}</div></span>
+        <input class="num" inputmode="decimal" id="period-inc" value="${inc.base}">
+      </div>
+      ${slider('id="period-inc-sl" aria-label="Příjem tento měsíc"', inc.base, niceMax(Math.max(40000, inc.base * 1.5)), 0, 500)}
+      ${inc.manual ? `<button type="button" class="chip" id="period-inc-reset">Vrátit na pravidelný (${kc(recurringIncome())})</button>` : ''}
+      ${inc.extra ? `<div class="row small muted" style="padding-top:6px"><span>+ jednorázové příjmy v tomto období</span><span>${kc(inc.extra)}</span></div>` : ''}
+      <div class="row" style="margin-top:10px"><b>K rozdělení</b><b>${kc(inc.total)}</b></div>
+      <details style="margin-top:10px"><summary class="small muted">Pravidelný příjem (výchozí pro každý měsíc): ${kc(recurringIncome())}</summary>
+      ${S.incomes.map(i => `<div class="plan-row" style="grid-template-columns:1fr 120px 34px">
+        <input class="num" style="text-align:left" data-inc-name="${i.id}" value="${esc(i.name)}">
+        <input class="num" inputmode="decimal" data-inc-amt="${i.id}" value="${i.amount}">
+        <button type="button" class="icon-btn" style="font-size:18px" data-inc-del="${i.id}" aria-label="Odebrat">×</button></div>`).join('')}
+      <div class="btn-row"><button type="button" class="btn ghost" id="add-inc">Přidat pravidelný příjem</button></div>
+      </details>
+      <div class="btn-row"><button type="button" class="btn ghost" id="add-extra">Přidat jednorázový příjem</button></div>
+      <button type="button" class="pc-open" id="pay-calc"><b>Kalkulačka čisté mzdy</b><span class="small muted">Kolik ti z hrubé mzdy opravdu přijde na účet? Provede tě daněmi a pojištěním krok po kroku.</span></button>
+      <div style="margin-top:14px"></div>${daysPart}
+    </div>
+
+    ${otherMoneyCard}
+
+    <div class="card">
+      <h2>Jak plánovat</h2>
+      <div class="seg">
+        <button type="button" data-mode="manual" class="${mode === 'manual' ? 'on' : ''}">Ručně</button>
+        <button type="button" data-mode="auto" class="${mode === 'auto' ? 'on' : ''}">Automaticky</button>
+      </div>
+      <p class="small muted" style="margin:8px 0 0">${mode === 'auto'
+        ? `Na začátku každého období se plán sám přepočítá podle průměru tvých výdajů za poslední ${S.settings.autoMonths} měsíce. Fixní položky zůstanou, spoření dostane zbytek. Částky můžeš i tak upravit ručně níže.`
+        : 'Částky nastavuješ sám/sama. Návrh z historie si můžeš kdykoli nechat spočítat tlačítkem.'}</p>
+      <div class="btn-row"><button type="button" class="btn" id="suggest">Navrhnout z historie</button></div>
+      ${sg ? suggestionTable(sg) : ''}
     </div>
     <p class="version"><span id="sync-status"></span><br>Rozpočet · verze ${APP_VERSION}<br><button type="button" class="chip" data-hard-reload style="margin-top:8px">Obnovit aplikaci</button></p>`;
 
