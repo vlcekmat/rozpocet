@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.8.1';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.9.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -152,7 +152,7 @@ function load() {
     const raw = localStorage.getItem(KEY);
     if (raw) return migrate(JSON.parse(raw));
   } catch (e) { console.error(e); }
-  return defaults();
+  return migrate(defaults());
 }
 function migrate(s) {
   const d = defaults();
@@ -397,38 +397,59 @@ function dailyLeft(c, st) {
    Peníze na účtu + v hotovosti musí pokrýt zbytek měsíce:
    fixní platby a očekávané výdaje zůstávají rezervované, proměnlivé kategorie (Proměnlivé, Zábava,
    Rezerva) se poměrně zmenší, když peníze nestačí, a spoření dostane, co zbude. */
-function replanFromAccount() {
+function replanFromAccount(lock = null) {
   const acc = accountStatus();
   if (!acc || acc.ended) return null;
   const p = period(0), st = stats(p);
   const cats = activeCats();
-  const rem = c => Math.max(0, c.plan - (st.byCat[c.id] || 0) - (st.expByCat[c.id] || 0));
-  const flexT = ['Proměnlivé', 'Zábava', 'Rezerva'];
+  const used = c => (st.byCat[c.id] || 0) + (st.expByCat[c.id] || 0);
+  const rem = c => Math.max(0, c.plan - used(c));
   const fixed = cats.filter(c => c.type === 'Fixní');
-  const flex = cats.filter(c => flexT.includes(c.type));
-  const sav = cats.filter(c => c.type === 'Spoření');
+  let dist = cats.filter(c => c.type !== 'Fixní');            // tyto si dělí peníze v tvém poměru
   // pokud peníze musí vydržet déle než do konce měsíce, na tento měsíc připadne jen poměrná část
   const share = st.daysLeft && acc.daysLeft > st.daysLeft ? st.daysLeft / acc.daysLeft : 1;
   const expAll = Object.values(st.expByCat).reduce((a, v) => a + v, 0);
-  const pool = (acc.current - expAll - fixed.reduce((a, c) => a + rem(c), 0)) * share;
-  const flexSum = flex.reduce((a, c) => a + rem(c), 0);
+  let pool = (acc.current - expAll - fixed.reduce((a, c) => a + rem(c), 0)) * share;
+  const short = pool < 0 ? -pool : 0;
+  pool = Math.max(0, pool);
   const old = cats.map(c => [c.id, c.plan]);
-  const setRem = (c, r) => { c.plan = Math.max(0, Math.round(((st.byCat[c.id] || 0) + (st.expByCat[c.id] || 0) + r) / 10) * 10); };
-  if (flexSum > pool) {
-    const k = Math.max(0, pool) / (flexSum || 1);
-    flex.forEach(c => setRem(c, rem(c) * k));
-    sav.forEach(c => setRem(c, 0));
-  } else {
-    sav.forEach((c, i) => setRem(c, i === 0 ? pool - flexSum : 0));
+  const setRem = (c, r) => { c.plan = Math.max(0, Math.round((used(c) + r) / 10) * 10); };
+  // ručně posunutá kategorie zůstane, jak ji nastavíš; ostatní se dorovnají
+  if (lock) {
+    const c = cat(lock);
+    if (c && c.type !== 'Fixní') { const r = Math.min(pool, rem(c)); setRem(c, r); pool -= r; dist = dist.filter(x => x.id !== c.id); }
   }
+  const w = c => Math.max(0, c.w ?? c.plan);
+  const W = dist.reduce((a, c) => a + w(c), 0);
+  dist.forEach(c => setRem(c, W ? pool * w(c) / W : (c.type === 'Spoření' ? pool / Math.max(1, dist.filter(x => x.type === 'Spoření').length) : 0)));
   save();
   const changed = old.filter(([id, v]) => cat(id).plan !== v).length;
-  return { old, changed, short: flexSum > pool ? flexSum - Math.max(0, pool) : 0 };
+  return { old, changed, short };
+}
+
+/* Tvůj poměr mezi kategoriemi (bez fixních). Pamatuje si ho každá ruční úprava částky;
+   plánování ze stavu účtu pak peníze rozdělí přesně v tomto poměru. */
+function captureWeights() {
+  const acc = accountStatus();
+  const st = acc && !acc.ended ? stats(period(0)) : null;
+  for (const c of activeCats()) {
+    if (c.type === 'Fixní') { delete c.w; continue; }
+    c.w = st ? Math.max(0, c.plan - (st.byCat[c.id] || 0) - (st.expByCat[c.id] || 0)) : c.plan;
+  }
+}
+/* Ruční nastavení částky kategorie. Se zadaným stavem účtu se ostatní kategorie poměrně dorovnají. */
+function setPlanManually(c, v) {
+  c.plan = Math.max(0, v);
+  const acc = accountStatus();
+  let r = null;
+  if (acc && !acc.ended) r = replanFromAccount(c.type === 'Fixní' ? null : c.id);
+  captureWeights(); save();
+  return r;
 }
 function replanToast(r) {
   if (!r || !r.changed) return;
-  toast(r.short ? `Rozpočet zkrácen o ${kc(r.short)}, aby vystačil` : 'Rozpočet upraven podle stavu účtu', {
-    label: 'Zpět', fn: () => { r.old.forEach(([id, v]) => { const c = cat(id); if (c) c.plan = v; }); save(); render(); } });
+  toast(r.short ? `Peníze nestačí ani na fixní a očekávané výdaje – chybí ${kc(r.short)}` : r.msg || 'Rozpočet rozdělen podle stavu účtu ve tvém poměru', {
+    label: 'Zpět', fn: () => { r.old.forEach(([id, v]) => { const c = cat(id); if (c) c.plan = v; }); if (r.weights) r.weights.forEach(([id, w]) => { const c = cat(id); if (c) { if (w == null) delete c.w; else c.w = w; } }); save(); render(); } });
 }
 
 /* ---------- automatický plán z historie ---------- */
@@ -481,6 +502,7 @@ function suggestPlan() {
 
 function applySuggestion(sg) {
   for (const r of sg.rows) r.c.plan = r.next;
+  captureWeights();
   S.settings.lastAutoPeriod = period(0).key;
   save();
 }
@@ -996,7 +1018,7 @@ function renderPlan() {
   $('#suggest').onclick = () => { pendingSuggestion = suggestPlan(); renderPlan(); };
   $('#sg-apply')?.addEventListener('click', () => { applySuggestion(pendingSuggestion); pendingSuggestion = null; toast('Plán upraven podle historie'); renderPlan(); });
   $('#sg-cancel')?.addEventListener('click', () => { pendingSuggestion = null; renderPlan(); });
-  $$('[data-plan]').forEach(i => i.onchange = async () => { const m = await moneyToCZK(i.value); if (!m) return renderPlan(); cat(i.dataset.plan).plan = Math.max(0, m.czk); save(); renderPlan(); });
+  $$('[data-plan]').forEach(i => i.onchange = async () => { const m = await moneyToCZK(i.value); if (!m) return renderPlan(); const c = cat(i.dataset.plan); manualPlan(c, m.czk); });
   $$('[data-plan-sl]').forEach(el => {
     el.style.setProperty('--c', el.dataset.c);
     const c = cat(el.dataset.planSl), field = $(`[data-plan="${c.id}"]`), seg = $(`[data-seg="${c.id}"]`);
@@ -1005,18 +1027,26 @@ function renderPlan() {
       const r = inc.total - (planned - c.plan + v);
       const lbl = $('#rest-lbl'); lbl.textContent = restTxt(r); lbl.className = 'small ' + (r < 0 ? 'bad' : 'muted');
       $('#alloc .rest').style.flexGrow = Math.max(0, r);
-    }, v => { c.plan = v; save(); renderPlan(); });
+    }, v => manualPlan(c, v));
   });
   $$('[data-edit-cat]').forEach(b => b.onclick = () => openCategorySheet(b.dataset.editCat));
   $('#add-cat').onclick = () => openCategorySheet(null);
   $('#rest-save')?.addEventListener('click', () => {
     const s = activeCats().find(c => c.type === 'Spoření');
-    s.plan = Math.max(0, s.plan + rest); save(); renderPlan();
+    s.plan = Math.max(0, s.plan + rest); captureWeights(); save(); renderPlan();
   });
 }
 
 const restTxt = r => (r >= 0 ? 'nerozděleno ' : 'přes příjem o ') + kc(Math.abs(r));
 const daysTxt = n => `${n} ${n === 1 ? 'den' : n < 5 ? 'dny' : 'dní'}`;
+
+/* ruční změna částky z obrazovky Plán – se stavem účtu se ostatní dorovnají a jde to vrátit */
+function manualPlan(c, v) {
+  const before = activeCats().map(x => [x.id, x.plan]), wBefore = activeCats().map(x => [x.id, x.w]);
+  const r = setPlanManually(c, v);
+  renderPlan();
+  if (r && r.changed) { r.old = before; r.weights = wBefore; r.msg = `${esc(c.name)} ${kc(c.plan)}, ostatní kategorie dorovnány ve tvém poměru`; replanToast(r); }
+}
 
 function suggestionTable(sg) {
   if (!sg.ok) return `<p class="small warn">${esc(sg.reason)}</p>`;
@@ -1158,7 +1188,11 @@ function openCategorySheet(id) {
   fd => {
     const v = { name: fd.get('name').trim(), color: fd.get('color') || undefined, type: fd.get('type'), plan: Math.max(0, parseFloat(String(fd.get('plan')).replace(/\s/g, '').replace(',', '.')) || 0), note: fd.get('note').trim() };
     if (!v.name) return false;
-    if (id) Object.assign(c, v); else S.categories.push({ id: uid(), archived: false, ...v });
+    const planBefore = id ? c.plan : null;
+    const { plan, ...rest } = v;
+    let obj = c;
+    if (id) Object.assign(c, rest); else { obj = { id: uid(), archived: false, ...rest, plan: 0 }; S.categories.push(obj); }
+    if (plan !== planBefore) setPlanManually(obj, plan); else captureWeights();
     save();
     if (!id) toast(`Kategorie ${esc(v.name)} přidána – najdeš ji i na obrazovce Přidat`);
   },
@@ -1254,7 +1288,7 @@ function openSettings() {
   };
   $$('[data-unarch]').forEach(b => b.onclick = () => { cat(b.dataset.unarch).archived = false; save(); sheet().close(); render(); });
   $('#wipe').onclick = () => {
-    if (confirm('Opravdu smazat všechny výdaje, kategorie a nastavení v tomto telefonu?' + (syncOn() ? ' Záloha v cloudu se tím smaže taky.' : ' Tohle nejde vrátit.'))) { S = defaults(); save(); sheet().close(); render(); }
+    if (confirm('Opravdu smazat všechny výdaje, kategorie a nastavení v tomto telefonu?' + (syncOn() ? ' Záloha v cloudu se tím smaže taky.' : ' Tohle nejde vrátit.'))) { S = migrate(defaults()); save(); sheet().close(); render(); }
   };
 }
 
