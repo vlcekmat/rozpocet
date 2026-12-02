@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.24.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.25.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -171,6 +171,7 @@ function migrate(s) {
       c.color = !used.has(h) ? h : PALETTE.find(col => !used.has(col)) || h;
       used.add(c.color);
     } }   // předplatné a pravidelné platby: { id, name, amount, orig?, every, day, next, catId }
+  s.fxCash ||= {};     // hotovost v cizí měně: { EUR: { balance, setAt, setDate } }
   s.cash ||= { balance: null, setAt: 0, setDate: null };      // hotovost
   s.savings ||= { balance: null, setAt: 0, setDate: null };   // spořicí účet
   s.transfers ||= [];      // přesuny mezi účty: { id, from, to, amount, date, ts }
@@ -219,7 +220,7 @@ function mergeState(l, r) {
   }
   l.deleted = del;
   // nastavení a stavy účtů: vyhrává novější zařízení
-  if ((r.updatedAt || 0) > (l.updatedAt || 0)) for (const k of ['settings', 'account', 'cash', 'savings', 'periodIncomes']) l[k] = r[k];
+  if ((r.updatedAt || 0) > (l.updatedAt || 0)) for (const k of ['settings', 'account', 'cash', 'savings', 'periodIncomes', 'fxCash']) if (r[k] !== undefined) l[k] = r[k];
   const snaps = new Map((r.snapshots || []).map(x => [x.date, x]));
   for (const x of l.snapshots || []) snaps.set(x.date, x);
   l.snapshots = [...snaps.values()].sort((a, b) => a.date.localeCompare(b.date));
@@ -377,6 +378,16 @@ function balanceOf(k) {
   for (const t of S.transfers) if (after(t)) { if (t.from === k) b -= t.amount; if (t.to === k) b += t.amount; }
   return b;
 }
+/* Hotovost v cizí měně (v té měně): stav − rozměněno − zaplaceno touto hotovostí. */
+function fxBalance(cur) {
+  const a = S.fxCash[cur]; if (!a) return null;
+  const after = x => (x.ts || 0) > a.setAt && x.date >= a.setDate;
+  let b = a.balance;
+  for (const t of S.transfers) if (after(t) && t.from === 'fx:' + cur) b -= t.fxAmount;
+  for (const x of S.expenses) if (after(x) && x.src === 'fx' && x.orig?.cur === cur) b -= x.orig.amount;
+  return Math.round(b * 100) / 100;
+}
+const fxTxt = (v, cur) => v.toLocaleString('cs-CZ', { maximumFractionDigits: 2 }) + ' ' + cur;
 function setBalance(k, v) {
   Object.assign(accObj(k), v == null ? { balance: null } : { balance: v, setAt: Date.now(), setDate: todayISO() });
 }
@@ -669,8 +680,10 @@ function renderAdd() {
   $('#amount .cur').textContent = cur === 'CZK' ? 'Kč' : cur;
   updateConv();
   const src = $('#src-chip');
-  src.textContent = entry.src === 'cash' ? 'Hotově' : 'Z účtu';
-  src.classList.toggle('on', entry.src === 'cash');
+  const ecur = S.settings.cur || 'CZK';
+  if (entry.src === 'fx' && !S.fxCash[ecur]) entry.src = 'main';
+  src.textContent = entry.src === 'cash' ? 'Hotově' : entry.src === 'fx' ? 'Hotově ' + ecur : 'Z účtu';
+  src.classList.toggle('on', entry.src !== 'main');
 
   // dnešní limit pro všechny proměnlivé kategorie dohromady
   const daily = activeCats().map(c => dailyLeft(c, st)).filter(v => v !== null);
@@ -774,7 +787,7 @@ function payExpected(id, money = null) {
   const planned = { czk: expAmount(x), orig: x.orig ? { ...x.orig, ...toCZK(x.orig.amount, x.orig.cur)?.orig } : null };
   const m = money || planned;
   const e = { id: uid(), amount: m.czk, ...(m.orig ? { orig: m.orig } : {}), catId: c.id, desc: x.desc, date: entry.date || todayISO(), ts: Date.now(), fromExpected: true, ...(x.recurringId ? { recurringId: x.recurringId } : {}),
-    ...(entry.src === 'cash' ? { src: 'cash' } : {}) };
+    ...(entry.src === 'cash' || (entry.src === 'fx' && m.orig) ? { src: entry.src } : {}) };
   S.expenses.push(e); S.expected = S.expected.filter(y => y.id !== x.id);
   entry.amount = ''; entry.date = null; entry.src = 'main';
   save();
@@ -801,7 +814,7 @@ function updateConv() {
 
 function addExpense(money, catId, desc) {
   const amount = money.czk;
-  const x = { id: uid(), amount, catId, desc, ...(money.orig ? { orig: money.orig } : {}), date: entry.date || todayISO(), ts: Date.now(), ...(entry.src === 'cash' ? { src: 'cash' } : {}) };
+  const x = { id: uid(), amount, catId, desc, ...(money.orig ? { orig: money.orig } : {}), date: entry.date || todayISO(), ts: Date.now(), ...(entry.src === 'cash' || (entry.src === 'fx' && money.orig) ? { src: entry.src } : {}) };
   S.expenses.push(x); save();
   entry.amount = ''; entry.date = null; entry.src = 'main'; $('#desc').value = '';
   if (navigator.vibrate) navigator.vibrate(15);
@@ -1018,6 +1031,13 @@ function renderPlan() {
         <input class="num" inputmode="decimal" data-bal="${k}" value="${b == null ? '' : fmtNum(b)}" placeholder="Kč"></div>
         ${slider(`data-bal-sl="${k}" aria-label="${ACC_NAMES[k]}"`, Math.max(0, b || 0), mx)}</div>`; }).join('')}
       <div class="btn-row"><button type="button" class="btn ghost" id="tr-atm">Výběr hotovosti</button><button type="button" class="btn ghost" id="tr-any">Přesun mezi účty</button></div>
+      <h2 style="margin-top:12px">Hotovost v cizí měně</h2>
+      ${Object.keys(S.fxCash).length ? Object.keys(S.fxCash).sort().map(cur => { const v = fxBalance(cur), cz = toCZK(v, cur); return `<div class="plan-row" style="grid-template-columns:1fr auto">
+        <button type="button" class="nm" data-fx-edit="${cur}">${fxTxt(v, cur)}<div class="sub">${cz ? '≈ ' + kc(cz.czk) + ' podle dnešního kurzu' : esc(curName(cur))}</div></button>
+        <button type="button" class="chip" data-fx-ex="${cur}" ${v > 0 ? '' : 'disabled'}>Rozměnit / vložit</button></div>`; }).join('')
+        + `<p class="small muted" style="margin:2px 0 0">Do peněz na utrácení se nepočítá, dokud ji nerozměníš nebo nevložíš na účet.</p>`
+        : '<p class="small muted" style="margin:0">Eura z dovolené, dolary v šuplíku… Evidují se zvlášť a do peněz na utrácení se započtou, až je rozměníš nebo vložíš do bankomatu.</p>'}
+      <div class="btn-row"><button type="button" class="btn ghost" id="fx-add">Přidat cizí měnu</button></div>
       <h2 style="margin-top:12px">Musí to vystačit</h2>
       <div class="sl-row">
         <div class="sl-head"><span class="nm"><b id="days-lbl">${autoE ? 'Do výplaty · ' : ''}${daysTxt(daysVal)}</b><div class="sub" id="days-sub">do ${fmtDate(endE)} včetně${autoE ? ' – po výplatě se samo posune na další' : ''}</div></span>
@@ -1121,6 +1141,9 @@ function renderPlan() {
     const r = i.dataset.bal !== 'savings' ? replanFromAccount() : null;
     renderPlan(); replanToast(r);
   });
+  $('#fx-add').onclick = () => openFxSheet(null);
+  $$('[data-fx-edit]').forEach(b => b.onclick = () => openFxSheet(b.dataset.fxEdit));
+  $$('[data-fx-ex]').forEach(b => b.onclick = () => openFxExchangeSheet(b.dataset.fxEx));
   $('#tr-atm').onclick = () => openTransferSheet('main', 'cash');
   $('#tr-any').onclick = () => openTransferSheet('main', 'savings');
   const endFor = n => { const d = new Date(); d.setDate(d.getDate() + n - 1); return iso(d); };
@@ -1491,9 +1514,9 @@ function openExpenseSheet(id) {
     <label>Datum<input name="date" type="date" value="${x.date}"></label></div>
     ${x.orig ? `<p class="small muted" style="margin:0">= ${kcx(x.amount)} podle kurzu ${x.orig.rate.toLocaleString('cs-CZ')} ze dne ${fmtDate(x.orig.rateDate || x.date)}. Když změníš částku nebo měnu, přepočítá se aktuálním kurzem.</p>` : ''}
     <div class="two"><label>Kategorie<select name="cat">${catOptions(x.catId)}</select></label>
-    <label>Placeno<select name="src"><option value="main">Z účtu</option><option value="cash" ${x.src === 'cash' ? 'selected' : ''}>Hotově</option></select></label></div>`,
+    <label>Placeno<select name="src"><option value="main">Z účtu</option><option value="cash" ${x.src === 'cash' ? 'selected' : ''}>Hotově</option>${x.orig && (S.fxCash[x.orig.cur] || x.src === 'fx') ? `<option value="fx" ${x.src === 'fx' ? 'selected' : ''}>Hotově ${x.orig.cur}</option>` : ''}</select></label></div>`,
   async fd => {
-    if (fd.get('src') === 'cash') x.src = 'cash'; else delete x.src;
+    if (fd.get('src') === 'cash' || fd.get('src') === 'fx') x.src = fd.get('src'); else delete x.src;
     const newAmt = parseFloat(String(fd.get('amount')).replace(/\s/g, '').replace(',', '.')), newCur = fd.get('amountCur');
     const unchanged = x.orig ? newAmt === x.orig.amount && newCur === x.orig.cur : newAmt === x.amount && newCur === 'CZK';
     if (!unchanged) {
@@ -1521,6 +1544,56 @@ function openTransferSheet(from, to) {
     S.transfers.push({ id: uid(), from: fd.get('from'), to: fd.get('to'), amount: a, ...(m.orig ? { orig: m.orig } : {}), date: fd.get('date') || todayISO(), ts: Date.now() });
     save(); toast(`Přesunuto ${kc(a)}: ${ACC_NAMES[fd.get('from')]} → ${ACC_NAMES[fd.get('to')]}`);
   });
+}
+
+function openFxSheet(cur) {
+  const all = [...new Set(['EUR', 'USD', 'GBP', 'PLN', 'HUF', 'CHF', ...Object.keys(RATES?.r || {}).sort()])].filter(c => c !== 'CZK');
+  const v = cur ? fxBalance(cur) : '';
+  openSheet(`<h3>${cur ? 'Hotovost ' + cur : 'Přidat hotovost v cizí měně'}</h3>
+    <p class="small muted" style="margin:0">Napiš, kolik bankovek a mincí v té měně máš. Když se stav rozejde se skutečností, prostě ho přepiš.</p>
+    <div class="two"><label>Měna<select name="cur" ${cur ? 'disabled' : ''}>${all.map(c => `<option value="${c}" ${c === (cur || 'EUR') ? 'selected' : ''}>${c} – ${esc(curName(c))}</option>`).join('')}</select></label>
+    <label>Kolik máš<input name="amount" inputmode="decimal" value="${v === '' ? '' : fmtNum(v)}" placeholder="např. 50" required></label></div>`,
+  fd => {
+    const c = cur || fd.get('cur');
+    const a = parseFloat(String(fd.get('amount')).replace(/\s/g, '').replace(',', '.'));
+    if (!(a >= 0)) return false;
+    S.fxCash[c] = { balance: a, setAt: Date.now(), setDate: todayISO() };
+    save(); toast(`Hotovost ${fxTxt(a, c)}`);
+  },
+  cur ? () => { delete S.fxCash[cur]; save(); toast(`Hotovost ${cur} odebrána`); } : null);
+}
+
+function openFxExchangeSheet(cur) {
+  const have = fxBalance(cur);
+  const czkOf = a => toCZK(a, cur)?.czk || 0;
+  openSheet(`<h3>Rozměnit / vložit ${cur}</h3>
+    <p class="small muted" style="margin:0">Bankomat nebo směnárna obvykle dá o něco míň než oficiální kurz – napiš, kolik jsi opravdu dostal(a).</p>
+    <div class="two"><label>Kolik ${cur} (máš ${fxTxt(have, cur)})<input name="fx" inputmode="decimal" value="${fmtNum(have)}"></label>
+    <label>Dostal(a) jsi Kč<input name="czk" inputmode="decimal" value="${Math.floor(czkOf(have))}"></label></div>
+    <label>Kam</label>
+    <div class="type-pick"><label><input type="radio" name="to" value="main" checked><span>Vklad na účet</span></label><label><input type="radio" name="to" value="cash"><span>Do hotovosti v Kč</span></label></div>
+    <div class="two"><label>Datum<input name="date" type="date" value="${todayISO()}"></label><span></span></div>
+    <p class="small muted" id="fx-rate" style="margin:0"></p>`,
+  fd => {
+    const fx = parseFloat(String(fd.get('fx')).replace(/\s/g, '').replace(',', '.'));
+    const czk = parseFloat(String(fd.get('czk')).replace(/\s/g, '').replace(',', '.'));
+    if (!(fx > 0) || !(czk >= 0) || fx > have + 0.001) return false;
+    const to = fd.get('to');
+    S.transfers.push({ id: uid(), from: 'fx:' + cur, to, amount: czk, fxAmount: fx, cur, date: fd.get('date') || todayISO(), ts: Date.now() });
+    save();
+    const r = accountStatus() ? replanFromAccount() : null;
+    toast(`${fxTxt(fx, cur)} → ${kc(czk)} ${to === 'main' ? 'na účet' : 'do hotovosti'}`);
+    if (r) replanToast(r);
+  });
+  const f = $('#sheet-form');
+  const upd = e => {
+    const fx = parseFloat(String(f.fx.value).replace(',', '.')) || 0;
+    if (e?.target === f.fx) f.czk.value = Math.floor(czkOf(fx));
+    const czk = parseFloat(String(f.czk.value).replace(',', '.')) || 0;
+    const off = czkOf(fx);
+    $('#fx-rate').textContent = fx > have + 0.001 ? `Máš jen ${fxTxt(have, cur)}.` : fx && off ? `Kurz ${(czk / fx).toLocaleString('cs-CZ', { maximumFractionDigits: 3 })} Kč/${cur} (oficiální ${(off / fx).toLocaleString('cs-CZ', { maximumFractionDigits: 3 })})${czk < off ? `, poplatek ≈ ${kc(off - czk)}` : ''}.` : '';
+  };
+  f.fx.addEventListener('input', upd); f.czk.addEventListener('input', upd); upd();
 }
 
 function openCurrencySheet() {
@@ -1908,7 +1981,10 @@ $$('#keypad button').forEach(b => b.addEventListener('click', () => keypadPress(
 $$('[data-period]').forEach(b => b.onclick = () => { viewOffset = Math.min(0, viewOffset + +b.dataset.period); render(); });
 $('#open-settings').onclick = openSettings;
 $('#cur-chip').onclick = openCurrencySheet;
-$('#src-chip').onclick = () => { entry.src = entry.src === 'cash' ? 'main' : 'cash'; renderAdd(); };
+$('#src-chip').onclick = () => {
+  const fx = !!S.fxCash[S.settings.cur || 'CZK'];
+  entry.src = entry.src === 'main' ? 'cash' : entry.src === 'cash' && fx ? 'fx' : 'main'; renderAdd();
+};
 $('#date-chip').onclick = () => {
   const i = $('#date-input');
   i.value = entry.date || todayISO(); i.max = todayISO();

@@ -38,3 +38,7 @@ The *Předplatné a pravidelné platby* section in Plán lists what you pay regu
 ### Category ratio
 
 Every manual change to a category amount stores your ratio between the categories. Fixed categories are not part of the ratio. Planning from the account balance first reserves fixed payments and expected expenses. It then splits the rest across the categories in that ratio, including savings.
+
+## Hotovost v cizí měně
+
+V Plánu → Stav peněz → „Hotovost v cizí měně“ si zapíšeš bankovky v jiné měně (např. eura z dovolené). Do peněz na utrácení se nepočítají. Tlačítkem „Rozměnit / vložit“ je převedeš na účet nebo do hotovosti v Kč za skutečně obdrženou částku (aplikace ukáže kurz a poplatek). Výdaj v té měně můžeš zaplatit přímo z ní – přepínač „Z účtu / Hotově / Hotově EUR“ na obrazovce Přidat.
