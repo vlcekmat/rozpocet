@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.22.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.23.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -1865,6 +1865,9 @@ async function hardReload() {
 function bindHardReload() { $$('[data-hard-reload]').forEach(b => b.onclick = hardReload); }
 
 /* ---------- wiring ---------- */
+// sevření prsty (zoom) na iPhonu – aplikace se nemá přibližovat
+document.addEventListener('gesturestart', e => e.preventDefault(), { passive: false });
+document.addEventListener('dblclick', e => e.preventDefault(), { passive: false });
 $$('.tabbar button').forEach(b => b.onclick = () => { viewOffset = 0; show(b.dataset.view); });
 $$('#keypad button').forEach(b => b.addEventListener('click', () => keypadPress(b.dataset.k)));
 $$('[data-period]').forEach(b => b.onclick = () => { viewOffset = Math.min(0, viewOffset + +b.dataset.period); render(); });

@@ -410,3 +410,33 @@ input.num[readonly] { color: var(--muted); }
 #desc-chip { max-width: 120px; }
 #today-left { text-align: right; }
 #today-left .tl-sub { display: inline; margin-left: 6px; }
+
+/* ================= chování jako mobilní aplikace ================= */
+/* nic nesmí přetéct do strany */
+html, body { max-width: 100%; overflow-x: hidden; }
+#app, .sheet, .sheet form { overflow-x: hidden; }
+.sheet { max-width: 100vw; box-sizing: border-box; }
+.two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.two > * { min-width: 0; }
+.sheet input, .sheet select { max-width: 100%; box-sizing: border-box; min-width: 0; }
+/* schovaná přepínací pole (výběr typu, frekvence, barvy) nesmí mít šířku */
+.type-pick label, .sw { position: relative; }
+.type-pick input, .sw input { position: absolute; width: 1px !important; height: 1px; padding: 0; margin: 0; border: 0; opacity: 0; left: 0; top: 0; }
+img, svg, table { max-width: 100%; }
+table { table-layout: fixed; width: 100%; }
+table td, table th { overflow-wrap: anywhere; }
+/* řádky, které se dřív posouvaly do strany, se zalamují */
+.quick, #due .quick, .filter-row, .add-top .chips { flex-wrap: wrap; overflow-x: visible; }
+/* iPhone přibližuje stránku při ťuknutí do pole s menším písmem než 16 px */
+input, select, textarea { font-size: 16px; }
+/* žádné přiblížení dvojitým ťuknutím, žádné zvýraznění a označování textu na ovládacích prvcích */
+html { -webkit-text-size-adjust: 100%; touch-action: manipulation; }
+* { -webkit-tap-highlight-color: transparent; }
+button, .chip, .tabbar, .cat-btn, .keypad, .seg, .type-pick, label.sw, .donut-wrap, .rec-row, .due-btn {
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+/* svislé posouvání uvnitř obsahu nepřebíjí okolí */
+#app { touch-action: pan-y; }
+.slider { touch-action: pan-y; }   /* svisle posouvá stránku, vodorovně jezdec */
+.sheet { overscroll-behavior: contain; }
+
+input:not([type=range]):not([type=radio]):not([type=checkbox]), select, textarea { font-size: 16px !important; }
