@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.18.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.19.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -27,7 +27,7 @@ addEventListener('orientationchange', () => setTimeout(detectBottomGap, 300));
 
 const TYPES = ['Proměnlivé', 'Fixní', 'Zábava', 'Rezerva', 'Spoření'];
 const TYPE_HINT = {
-  'Proměnlivé': 'běžné útraty – denní limit',
+  'Proměnlivé': 'běžné útraty, které se mění měsíc od měsíce',
   'Fixní': 'pevná částka (předplatné, lekce)',
   'Zábava': 'koníčky, měsíční strop',
   'Rezerva': 'dárky, léky, nečekané',
@@ -413,10 +413,31 @@ function horizonDays(st) {
   const acc = accountStatus();
   return acc && !acc.ended && acc.daysLeft < st.daysLeft ? acc.daysLeft : st.daysLeft;
 }
+/* Jak se kategorie utrácí v čase: day = denní příděl, week = týdenní příděl, once = jen strop na období. */
+const SPREAD = { day: 'Každý den', week: 'Každý týden', once: 'Kdykoli' };
+const SPREAD_HINT = { day: 'denní příděl – např. jídlo, doprava', week: 'týdenní příděl – např. velký nákup jednou týdně', once: 'jen strop na celé období – např. kartičky, oblečení, dárky' };
+const spreadOf = c => c?.spread || (c?.type === 'Proměnlivé' ? 'day' : 'once');
+/* Týdenní příděl: zbytek rozložený na zbývající týdny (od pondělí), minus co už tento týden padlo. */
+function weekLeft(c, st) {
+  if (spreadOf(c) !== 'week') return null;
+  const days = horizonDays(st); if (!days) return null;
+  const left = c.plan - (st.byCat[c.id] || 0) - (st.expByCat?.[c.id] || 0);
+  const t = parseISO(todayISO()); const mon = new Date(t); mon.setDate(t.getDate() - ((t.getDay() + 6) % 7));
+  const from = iso(mon);
+  const spentWeek = st.ex.filter(x => x.catId === c.id && x.date >= from).reduce((a, x) => a + x.amount, 0);
+  const D = days + dayDiff(from, todayISO());
+  return (left + spentWeek) * Math.min(1, 7 / Math.max(1, D)) - spentWeek;
+}
+/* Text pod kategorií: dnes / tento týden / zbývá. */
+function allowTxt(c, st, left) {
+  const d = dailyLeft(c, st); if (d !== null) return dayTxt(d);
+  const w = weekLeft(c, st); if (w !== null) return w < 0 ? `<span class="bad">týden přes o ${kc(-w)}</span>` : `týden ${kc(w)}`;
+  return left < 0 ? `<span class="bad">přes o ${kc(-left)}</span>` : `zbývá ${kc(left)}`;
+}
 function dailyLeft(c, st) {
   const left = c.plan - (st.byCat[c.id] || 0) - (st.expByCat?.[c.id] || 0);   // počítá i s očekávanými výdaji
   const days = horizonDays(st);
-  if (c.type !== 'Proměnlivé' || !days) return null;
+  if (spreadOf(c) !== 'day' || !days) return null;
   const today = todayISO();
   const spentToday = st.ex.filter(x => x.catId === c.id && x.date === today).reduce((a, x) => a + x.amount, 0);
   // limit na dnešek = (zbytek + co jsem dnes už utratil) / zbývající dny − dnešní útrata
@@ -695,8 +716,7 @@ function renderAdd() {
     const spent = st.byCat[c.id] || 0;
     const left = c.plan - spent - (st.expByCat[c.id] || 0);
     const pct = c.plan ? Math.min(100, spent / c.plan * 100) : 0;
-    const dl = dailyLeft(c, st);
-    const sub = c.plan ? (dl !== null ? dayTxt(dl) : `zbývá ${kc(left)}`) : '';
+    const sub = c.plan ? allowTxt(c, st, left) : '';
     return `<button type="button" class="cat-btn ${left < 0 ? 'over' : ''}" data-cat="${c.id}">
       ${badge(c, 'em')}<span class="nm">${esc(c.name)}</span>
       <span class="lf">${sub}</span><span class="bar" style="width:${pct}%"></span></button>`;
@@ -810,9 +830,10 @@ function clearEntry() {
   entry.amount = ''; $('#desc').value = '';
   $('#amount-num').textContent = '0'; updateConv(); syncClear();
 }
-function syncClear() { $('#amount-clear').hidden = !entry.amount && !$('#desc').value; }
+function syncClear() { if (typeof syncDesc === 'function') syncDesc(); $('#amount-clear').hidden = !entry.amount && !$('#desc').value; }
 
 function keypadPress(k) {
+  if (document.activeElement?.matches?.('input, textarea')) document.activeElement.blur();   // zavřít systémovou klávesnici
   let a = entry.amount;
   if (k === 'back') a = a.slice(0, -1);
   else if (k === ',') { if (!a.includes(',')) a = (a || '0') + ','; }
@@ -837,7 +858,7 @@ function renderOverview() {
   const left = planned - st.spent - st.expected;
   $('#ov-title').textContent = p.label;
 
-  const varCats = cats.filter(c => c.type === 'Proměnlivé');
+  const varCats = cats.filter(c => spreadOf(c) === 'day');
   const dailyTotal = varCats.map(c => dailyLeft(c, st)).filter(v => v !== null).reduce((a, b) => a + b, 0);
   const unplanned = inc.total - planned;
 
@@ -895,8 +916,8 @@ function catLine(c, st) {
     <div class="row"><span class="t">${badge(c, 'sm')}${esc(c.name)}<span class="tag">${esc(c.type)}</span></span>
       <span class="${left < 0 ? 'bad' : ''}">${kc(left)}</span></div>
     <div class="progress"><i class="${cls}" style="width:${Math.min(100, pct)}%"></i>
-      ${c.type === 'Proměnlivé' || c.type === 'Zábava' ? `<span class="pace" style="left:${st.elapsedFrac * 100}%"></span>` : ''}</div>
-    <div class="row muted small"><span>${kc(spent)} z ${kc(c.plan)}${exp ? ` · čeká ${kc(exp)}` : ''}</span>${dl !== null ? `<span>${dl < 0 ? dayTxt(dl) : 'dnes max ' + kc(dl)}</span>` : ''}</div>
+      ${spreadOf(c) !== 'once' ? `<span class="pace" style="left:${st.elapsedFrac * 100}%"></span>` : ''}</div>
+    <div class="row muted small"><span>${kc(spent)} z ${kc(c.plan)}${exp ? ` · čeká ${kc(exp)}` : ''}</span>${dl !== null ? `<span>${dl < 0 ? dayTxt(dl) : 'dnes max ' + kc(dl)}</span>` : viewOffset === 0 && weekLeft(c, st) !== null ? `<span>${allowTxt(c, st, left).replace('týden ', 'tento týden max ')}</span>` : ''}</div>
   </div>`;
 }
 
@@ -953,11 +974,11 @@ function renderPlan() {
   const pctBase = Math.max(1, accA && !accA.ended ? cats.reduce((t, c) => t + c.plan, 0) : inc.total);
   const toPct = v => Math.round(v / pctBase * 1000) / 10;
   const fromPct = v => Math.round(v * pctBase / 100 / 10) * 10;
-  const DAILY = ['Proměnlivé', 'Zábava'];
+
   const hz = horizonDays(stP);
   const pdOf = (c, v) => Math.max(0, v - (stP.byCat[c.id] || 0) - (stP.expByCat[c.id] || 0)) / Math.max(1, hz);
-  const pdTxt = (c, v) => DAILY.includes(c.type) ? ` · <b>${kc(pdOf(c, v))} na den</b>` : '';
-  const pdTotal = vals => cats.filter(c => c.type === 'Proměnlivé').reduce((t, c) => t + pdOf(c, vals[c.id] ?? c.plan), 0);
+  const pdTxt = (c, v) => spreadOf(c) === 'day' ? ` · <b>${kc(pdOf(c, v))} na den</b>` : spreadOf(c) === 'week' ? ` · <b>${kc(pdOf(c, v) * 7)} na týden</b>` : ' · kdykoli';
+  const pdTotal = vals => cats.filter(c => spreadOf(c) === 'day').reduce((t, c) => t + pdOf(c, vals[c.id] ?? c.plan), 0);
   const a = S.account;
   const acc = accountStatus();
   const endE = effEnd(a), autoE = endE !== a.endDate;
@@ -1497,12 +1518,15 @@ function openCategorySheet(id) {
     <label>Typ</label>
     <div class="type-pick">${TYPES.map(t => `<label><input type="radio" name="type" value="${t}" ${t === c.type ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>
     <p class="small muted" id="type-hint" style="margin:0">${TYPE_HINT[c.type]}</p>
+    <label>Jak se utrácí</label>
+    <div class="type-pick">${Object.entries(SPREAD).map(([k, t]) => `<label><input type="radio" name="spread" value="${k}" ${k === spreadOf(c) ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>
+    <p class="small muted" id="spread-hint" style="margin:0">${SPREAD_HINT[spreadOf(c)]}</p>
     <div class="sl-head"><span class="nm">Rozpočet na měsíc</span><input class="num" name="plan" inputmode="decimal" value="${c.plan}" id="cat-plan"></div>
     ${slider('id="cat-plan-sl" aria-label="Rozpočet na měsíc"', c.plan, mx)}
     <label>Barva<span class="swatches">${PALETTE.map(col => `<label class="sw" style="--c:${col}"><input type="radio" name="color" value="${col}" ${col === cur ? 'checked' : ''}><i></i></label>`).join('')}</span></label>
     <label>Poznámka (nepovinné)<input name="note" value="${esc(c.note || '')}"></label>`,
   fd => {
-    const v = { name: fd.get('name').trim(), color: fd.get('color') || undefined, type: fd.get('type'), plan: Math.max(0, parseFloat(String(fd.get('plan')).replace(/\s/g, '').replace(',', '.')) || 0), note: fd.get('note').trim() };
+    const v = { name: fd.get('name').trim(), color: fd.get('color') || undefined, type: fd.get('type'), spread: fd.get('spread') || undefined, plan: Math.max(0, parseFloat(String(fd.get('plan')).replace(/\s/g, '').replace(',', '.')) || 0), note: fd.get('note').trim() };
     if (!v.name) return false;
     const planBefore = id ? c.plan : null;
     const { plan, ...rest } = v;
@@ -1518,7 +1542,11 @@ function openCategorySheet(id) {
     save();
   } : null);
   const f = $('#sheet-form');
-  $$('input[name="type"]', f).forEach(r => r.onchange = () => { $('#type-hint').textContent = TYPE_HINT[r.value]; });
+  $$('input[name="type"]', f).forEach(r => r.onchange = () => {
+    $('#type-hint').textContent = TYPE_HINT[r.value];
+    if (!c.spread) { const d = r.value === 'Proměnlivé' ? 'day' : 'once'; $(`input[name="spread"][value="${d}"]`, f).checked = true; $('#spread-hint').textContent = SPREAD_HINT[d]; }
+  });
+  $$('input[name="spread"]', f).forEach(r => r.onchange = () => { $('#spread-hint').textContent = SPREAD_HINT[r.value]; });
   const sl = $('#cat-plan-sl'), fld = $('#cat-plan');
   sl.addEventListener('input', () => { slFill(sl); fld.value = sl.value; });
   fld.addEventListener('input', () => { const v = parseFloat(fld.value.replace(/\s/g, '').replace(',', '.')) || 0; if (v > +sl.max) sl.max = niceMax(v); sl.value = v; slFill(sl); });
@@ -1816,6 +1844,12 @@ $('#date-chip').onclick = () => {
 $('#date-input').onchange = e => { entry.date = e.target.value && e.target.value !== todayISO() ? e.target.value : null; renderAdd(); };
 $('#desc').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
 $('#desc').addEventListener('input', syncClear);
+/* popis je schovaný za tlačítkem, aby se omylem neotevírala systémová klávesnice */
+const syncDesc = () => { const has = !!$('#desc').value; $('#desc').classList.toggle('desc-hidden', !has && document.activeElement !== $('#desc')); $('#desc-chip').classList.toggle('on', has); $('#desc-chip').textContent = has ? $('#desc').value : 'Popis'; };
+$('#desc-chip').onclick = () => { const d = $('#desc'); d.classList.remove('desc-hidden'); d.focus(); };
+$('#desc').addEventListener('blur', syncDesc);
+$('#desc').addEventListener('input', syncDesc);
+$('#keypad').addEventListener('pointerdown', e => { if (document.activeElement === $('#desc')) e.preventDefault(); }, true);
 $('#amount-clear').addEventListener('click', clearEntry);
 /* dlouhé podržení mazací klávesy taky vymaže vše */
 { let t; const bk = $('[data-k="back"]');

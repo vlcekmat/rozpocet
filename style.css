@@ -398,3 +398,15 @@ input.num[readonly] { color: var(--muted); }
 .check-row { display: grid; grid-template-columns: 22px 1fr; gap: 8px; align-items: start; padding: 8px 0 2px; font-size: 14px; }
 .check-row input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--accent); }
 .check-row .sub { display: block; font-size: 12px; color: var(--muted); }
+
+.desc.desc-hidden { display: none; }
+#desc-chip { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* horní řádek obrazovky Přidat: tlačítka v jednom řádku, „Dnes ještě“ pod nimi */
+.add-top { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.add-top .chips { display: flex; gap: 6px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.add-top .chips::-webkit-scrollbar { display: none; }
+.add-top .chip { white-space: nowrap; flex: 0 0 auto; }
+#desc-chip { max-width: 120px; }
+#today-left { text-align: right; }
+#today-left .tl-sub { display: inline; margin-left: 6px; }
