@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.5.1';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.5.2';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 const TYPES = ['Proměnlivé', 'Fixní', 'Zábava', 'Rezerva', 'Spoření'];

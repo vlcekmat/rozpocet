@@ -268,3 +268,8 @@ input, select { font: inherit; color: inherit; }
 
 /* pozadí lišty sahá i pod ni – kdyby iPhone nechal pod lištou volné místo, nebude vidět useknutí */
 .tabbar::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 120px; background: inherit; }
+
+/* iOS dává poli s datem pevnou minimální šířku – ať se vejde do sloupce */
+input[type="date"] { min-width: 0; max-width: 100%; -webkit-appearance: none; appearance: none; box-sizing: border-box; }
+input[type="date"]::-webkit-date-and-time-value { text-align: right; }
+.sheet input[type="date"]::-webkit-date-and-time-value { text-align: left; }
