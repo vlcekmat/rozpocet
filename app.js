@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.6.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.6.1';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní

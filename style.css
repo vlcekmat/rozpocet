@@ -274,17 +274,18 @@ input[type="date"] { min-width: 0; max-width: 100%; -webkit-appearance: none; ap
 input[type="date"]::-webkit-date-and-time-value { text-align: right; }
 .sheet input[type="date"]::-webkit-date-and-time-value { text-align: left; }
 
-/* ---------- iPhone s černým pruhem dole: panel jako černý dok, který s pruhem splyne ---------- */
+/* ---------- iPhone s pruhem dole, do kterého stránka nesmí kreslit ----------
+   iOS ten pruh vybarví barvou pozadí stránky. Panel má proto stejnou barvu jako pozadí,
+   takže panel a pruh splynou v jednu plochu bez hrany (jako volné místo pro gesto domů). */
+html { background: var(--bg); }
 .ios-gap .tabbar {
   height: var(--tabbar-h); padding-bottom: 0;
-  background: #000; border-top: 0; backdrop-filter: none;
-  border-radius: 22px 22px 0 0;
-  box-shadow: 0 -6px 24px rgba(0, 0, 0, .18);
+  background: var(--bg); backdrop-filter: none;
+  border-top: 1px solid var(--line);
 }
-.ios-gap .tabbar::after { background: #000; }
-.ios-gap .tabbar button { color: #8e8d87; }
-.ios-gap .tabbar button.active { color: #2dd4bf; }
-.ios-gap #app { bottom: var(--tabbar-h); padding-bottom: 28px; }
+.ios-gap .tabbar::after { background: var(--bg); }
+.ios-gap #app { bottom: var(--tabbar-h); }
 .ios-gap .toast { bottom: calc(var(--tabbar-h) + 12px); }
-.ios-gap .sheet { border-radius: 20px; margin-bottom: 10px; width: calc(100% - 16px); }
-.ios-gap .sheet form { padding-bottom: 18px; }
+
+/* plný pruh pod stavovým řádkem – obsah pod ním čistě mizí, nic neprosvítá */
+.status-shade { position: fixed; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: var(--bg); z-index: 15; pointer-events: none; }
