@@ -273,3 +273,18 @@ input, select { font: inherit; color: inherit; }
 input[type="date"] { min-width: 0; max-width: 100%; -webkit-appearance: none; appearance: none; box-sizing: border-box; }
 input[type="date"]::-webkit-date-and-time-value { text-align: right; }
 .sheet input[type="date"]::-webkit-date-and-time-value { text-align: left; }
+
+/* ---------- iPhone s černým pruhem dole: panel jako černý dok, který s pruhem splyne ---------- */
+.ios-gap .tabbar {
+  height: var(--tabbar-h); padding-bottom: 0;
+  background: #000; border-top: 0; backdrop-filter: none;
+  border-radius: 22px 22px 0 0;
+  box-shadow: 0 -6px 24px rgba(0, 0, 0, .18);
+}
+.ios-gap .tabbar::after { background: #000; }
+.ios-gap .tabbar button { color: #8e8d87; }
+.ios-gap .tabbar button.active { color: #2dd4bf; }
+.ios-gap #app { bottom: var(--tabbar-h); padding-bottom: 28px; }
+.ios-gap .toast { bottom: calc(var(--tabbar-h) + 12px); }
+.ios-gap .sheet { border-radius: 20px; margin-bottom: 10px; width: calc(100% - 16px); }
+.ios-gap .sheet form { padding-bottom: 18px; }
