@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.13.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.14.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -43,6 +43,7 @@ const pad = n => String(n).padStart(2, '0');
 const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const parseISO = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 const todayISO = () => iso(new Date());
+const dayBefore = d => { const x = parseISO(d); x.setDate(x.getDate() - 1); return iso(x); };
 const kc = n => Math.round(n).toLocaleString('cs-CZ') + ' Kč';
 const kcx = n => n.toLocaleString('cs-CZ', { maximumFractionDigits: 2 }) + ' Kč';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -314,7 +315,7 @@ function period(offset = 0) {
   const mk = mm => { const b = new Date(y, mm, 1); return new Date(b.getFullYear(), b.getMonth(), clampDay(b.getFullYear(), b.getMonth(), sd)); };
   const start = mk(m + offset);
   const next = mk(m + offset + 1);
-  const end = new Date(next - DAY_MS);
+  const end = new Date(next.getFullYear(), next.getMonth(), next.getDate() - 1);   // ne −24 h: přechod na letní čas
   const s = iso(start), e = iso(end);
   const label = sd === 1
     ? start.toLocaleDateString('cs-CZ', { month: 'long', year: 'numeric' })
@@ -939,6 +940,7 @@ function renderPlan() {
       <div class="sl-row">
         <div class="sl-head"><span class="nm"><b id="days-lbl">${daysVal ? daysTxt(daysVal) : 'Nenastaveno'}</b><div class="sub" id="days-sub">${a.endDate ? 'do ' + fmtDate(a.endDate) + ' včetně' : 'posuň jezdcem, např. do výplaty'}</div></span>
         <label class="date-pick">Datum<input type="date" id="acc-end" value="${a.endDate || ''}"></label></div>
+        ${a.endDate !== dayBefore(period(1).start) ? `<button type="button" class="chip" id="acc-payday">Do výplaty (${fmtDate(dayBefore(period(1).start))})</button>` : ''}
         ${slider('id="acc-days-sl" aria-label="Počet dní"', daysVal || (dayDiff(todayISO(), p.end) + 1), Math.max(62, daysVal || 0), 1, 1)}</div>
       <h2 style="margin-top:12px">Očekávané výdaje</h2>
       ${S.expected.length ? S.expected.map(x => `<div class="plan-row" style="grid-template-columns:1fr auto auto">
@@ -957,6 +959,10 @@ function renderPlan() {
 
     <div class="card">
       <h2>Příjem v období ${esc(p.label)}</h2>
+      <div class="plan-row" style="grid-template-columns:1fr 130px">
+        <span class="nm">Výplata chodí<div class="sub">další ${fmtDate(period(1).start)} · od tohoto dne začíná každé období rozpočtu</div></span>
+        <select class="num" id="pay-day" aria-label="Den výplaty v měsíci">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}" ${S.settings.startDay === i + 1 ? 'selected' : ''}>${i + 1}. den${i >= 28 ? ' (nebo poslední)' : ''}</option>`).join('')}</select>
+      </div>
       <div class="plan-row" style="grid-template-columns:1fr 130px">
         <span class="nm">Příjem tento měsíc<div class="sub">${inc.manual ? 'nastaveno ručně' : 'podle pravidelného příjmu'}</div></span>
         <input class="num" inputmode="decimal" id="period-inc" value="${inc.base}">
@@ -1068,6 +1074,14 @@ function renderPlan() {
     const before = inc.total;
     if (v === recurringIncome()) delete S.periodIncomes[p.key]; else S.periodIncomes[p.key] = v;
     save(); incChanged(before);
+  });
+  $('#pay-day').onchange = e => {
+    S.settings.startDay = +e.target.value; save(); render();
+    toast(`Výplata ${e.target.value}. dne – období teď ${esc(period(0).label)}`);
+  };
+  $('#acc-payday')?.addEventListener('click', () => {
+    S.account.endDate = dayBefore(period(1).start); save();
+    const r = replanFromAccount(); renderPlan(); replanToast(r);
   });
   $('#period-inc-reset')?.addEventListener('click', () => { const before = inc.total; delete S.periodIncomes[p.key]; save(); incChanged(before); });
   $('#add-inc').onclick = () => { S.incomes.push({ id: uid(), name: 'Příjem', amount: 0 }); save(); renderPlan(); };
@@ -1354,7 +1368,7 @@ const defaultRepo = () => { const m = location.hostname.match(/^([\w-]+)\.github
 function openSettings() {
   const s = S.settings;
   openSheet(`<h3>Nastavení</h3>
-    <div class="two"><label>Období začíná dnem (výplata)<input name="startDay" type="number" min="1" max="28" value="${s.startDay}"></label>
+    <div class="two"><label>Období začíná dnem (výplata)<input name="startDay" type="number" min="1" max="31" value="${s.startDay}"></label>
     <label>Auto-plán z posledních (měsíců)<input name="autoMonths" type="number" min="1" max="12" value="${s.autoMonths}"></label></div>
     <h3 style="margin-top:6px">Záloha do cloudu</h3>
     <p class="small" id="sync-status"></p>
@@ -1372,7 +1386,7 @@ function openSettings() {
     <button type="button" class="btn ghost" data-hard-reload>Obnovit aplikaci (načíst nejnovější verzi)</button>
     <p class="version" style="margin:4px 0 0">Verze ${APP_VERSION}${RATES ? ` · kurzy ze dne ${fmtDate(RATES.date)}` : ''}</p>`,
   fd => {
-    s.startDay = Math.min(28, Math.max(1, parseInt(fd.get('startDay')) || 1));
+    s.startDay = Math.min(31, Math.max(1, parseInt(fd.get('startDay')) || 1));
     s.autoMonths = Math.min(12, Math.max(1, parseInt(fd.get('autoMonths')) || 3));
     save();
   });
