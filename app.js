@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.8.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.8.1';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -517,6 +517,8 @@ function render() {
 let toastTimer;
 function toast(msg, action) {
   const t = $('#toast');
+  const host = sheet().open ? sheet() : document.body;     // otevřené okno leží nad vším – toast musí do něj
+  if (t.parentNode !== host) host.appendChild(t);
   t.innerHTML = `<span>${msg}</span>` + (action ? `<button type="button">${esc(action.label)}</button>` : '');
   if (action) $('button', t).onclick = () => { action.fn(); t.classList.remove('show'); };
   t.classList.add('show');
@@ -1029,6 +1031,7 @@ function suggestionTable(sg) {
 
 /* ---------- sheets (dialogy) ---------- */
 const sheet = () => $('#sheet');
+$('#sheet').addEventListener('close', () => { const t = $('#toast'); if (t.parentNode !== document.body) document.body.appendChild(t); });
 function openSheet(html, onSubmit, onDelete) {
   const f = $('#sheet-form');
   f.innerHTML = html + `<div class="btn-row"><button type="submit" class="btn" value="ok">Uložit</button><button type="button" class="btn ghost" data-close>Zavřít</button></div>`
@@ -1172,6 +1175,9 @@ function openCategorySheet(id) {
   if (!id) setTimeout(() => $('input[name="name"]', f).focus(), 50);
 }
 
+/* uživatel/rozpocet-data podle adresy aplikace (uzivatel.github.io) */
+const defaultRepo = () => { const m = location.hostname.match(/^([\w-]+)\.github\.io$/); return m ? m[1] + '/rozpocet-data' : ''; };
+
 function openSettings() {
   const s = S.settings;
   openSheet(`<h3>Nastavení</h3>
@@ -1180,10 +1186,11 @@ function openSettings() {
     <h3 style="margin-top:6px">Záloha do cloudu</h3>
     <p class="small" id="sync-status"></p>
     <p class="small muted" style="margin:0">Data se po každé změně automaticky uloží do tvého <b>soukromého</b> GitHub repozitáře a při otevření aplikace se z něj stáhnou. Když aplikaci smažeš nebo otevřeš na jiném zařízení, po připojení se vše obnoví.</p>
-    <label>Repozitář<input id="sync-repo" value="${esc(SYNC?.repo || '')}" placeholder="uživatel/rozpocet-data" autocapitalize="off" autocorrect="off"></label>
+    <label>Repozitář<input id="sync-repo" value="${esc(SYNC?.repo || defaultRepo())}" placeholder="uživatel/rozpocet-data" autocapitalize="off" autocorrect="off"></label>
     <label>Token<input id="sync-token" type="password" value="${esc(SYNC?.token || '')}" placeholder="github_pat_…" autocapitalize="off" autocorrect="off"></label>
     <p class="small muted" style="margin:0"><a href="https://github.com/settings/personal-access-tokens/new?name=Rozpocet%20app&description=Zaloha%20dat%20aplikace%20Rozpocet&expires_in=none&contents=write" target="_blank" rel="noopener">Vytvořit token na GitHubu</a> – u „Repository access“ vyber jen svůj datový repozitář, oprávnění <i>Contents: Read and write</i>.</p>
     <div class="btn-row"><button type="button" class="btn" id="sync-connect">${syncOn() ? 'Zálohovat teď' : 'Připojit'}</button>${syncOn() ? '<button type="button" class="btn ghost" id="sync-off">Odpojit</button>' : ''}</div>
+    <p class="small" id="sync-msg" style="margin:0" role="alert"></p>
     <h3 style="margin-top:6px">Soubor</h3>
     <div class="btn-row"><button type="button" class="btn ghost" id="exp-json">Záloha (JSON)</button><button type="button" class="btn ghost" id="exp-csv">Export CSV</button></div>
     <label class="btn ghost" style="text-align:center;flex-direction:row;justify-content:center;color:var(--accent)">Načíst zálohu / import<input id="imp" type="file" accept="application/json,.json" class="visually-hidden"></label>
@@ -1199,7 +1206,10 @@ function openSettings() {
   updateSyncBadge(); bindHardReload();
   $('#sync-connect').onclick = async () => {
     const cfg = { repo: $('#sync-repo').value.trim().replace(/^https:\/\/github.com\//, '').replace(/\/$/, ''), token: $('#sync-token').value.trim() };
-    if (!/^[\w.-]+\/[\w.-]+$/.test(cfg.repo) || !cfg.token) { toast('Vyplň repozitář (uživatel/název) a token'); return; }
+    const msg = t => { const m = $('#sync-msg'); m.textContent = t; m.className = 'small' + (t ? ' bad' : ''); };
+    if (!/^[\w.-]+\/[\w.-]+$/.test(cfg.repo)) return msg('Vyplň repozitář ve tvaru uživatel/název, např. ' + (defaultRepo() || 'uzivatel/rozpocet-data') + '.');
+    if (!cfg.token) return msg('Vlož token (začíná github_pat_).');
+    msg('');
     const btn = $('#sync-connect'); btn.disabled = true; btn.textContent = 'Připojuji…';
     try {
       const { data } = await pullRemote(cfg);
@@ -1210,7 +1220,7 @@ function openSettings() {
       await syncNow();
       if (!SYNC.lastError) toast(restore ? `Obnoveno ze zálohy: ${S.expenses.length} výdajů` : data ? 'Spojeno se zálohou a sloučeno' : 'Záloha zapnutá');
       sheet().close(); render();
-    } catch (e) { toast(String(e.message || e)); btn.disabled = false; btn.textContent = 'Připojit'; }
+    } catch (e) { msg(String(e.message || e)); btn.disabled = false; btn.textContent = 'Připojit'; }
   };
   $('#sync-off')?.addEventListener('click', () => { SYNC = null; localStorage.removeItem(SYNC_KEY); sheet().close(); render(); toast('Záloha vypnutá (data v telefonu zůstala)'); });
   $('#exp-json').onclick = () => download(`rozpocet-${todayISO()}.json`, JSON.stringify(S, null, 1), 'application/json');
