@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.14.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.15.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -919,6 +919,13 @@ function renderPlan() {
   const sg = pendingSuggestion;
 
   const stP = stats(p);
+  const PCT = S.settings.splitUnit === 'pct';
+  const accA = accountStatus();
+  // základ pro procenta: příjem, nebo se stavem účtu to, co plán na období rozděluje
+  const accMode = !!(accA && !accA.ended);
+  const pctBase = Math.max(1, accA && !accA.ended ? cats.reduce((t, c) => t + c.plan, 0) : inc.total);
+  const toPct = v => Math.round(v / pctBase * 1000) / 10;
+  const fromPct = v => Math.round(v * pctBase / 100 / 10) * 10;
   const DAILY = ['Proměnlivé', 'Zábava'];
   const hz = horizonDays(stP);
   const pdOf = (c, v) => Math.max(0, v - (stP.byCat[c.id] || 0) - (stP.expByCat[c.id] || 0)) / Math.max(1, hz);
@@ -995,16 +1002,18 @@ function renderPlan() {
     </div>
 
     <div class="card">
-      <div class="row"><h2>Rozpočet kategorií</h2><span id="rest-lbl" class="small ${rest < 0 ? 'bad' : 'muted'}">${restTxt(rest)}</span></div>
+      <div class="row"><h2>Rozpočet kategorií</h2><div class="seg seg-mini"><button type="button" data-unit="kc" class="${PCT ? '' : 'on'}">Kč</button><button type="button" data-unit="pct" class="${PCT ? 'on' : ''}">%</button></div></div>
+      <div class="row small" style="padding:0 0 4px"><span class="muted">${PCT ? `100 % = ${kc(pctBase)}${accMode ? ' na období podle stavu účtu' : ' příjmu'}` : ''}</span><span id="rest-lbl" class="${rest < 0 && !accMode ? 'bad' : 'muted'}">${accMode ? (PCT ? '' : 'rozděleno podle stavu účtu') : restTxt(rest)}</span></div>
       <div class="donut-wrap" id="donut"></div>
       <div class="row per-day"><span>Na běžné útraty${(() => { const ac = accountStatus(); return ac && !ac.ended ? ` (do ${fmtDate(ac.endDate)}, ${daysTxt(ac.daysLeft)})` : hz ? ` (zbývá ${daysTxt(hz)})` : ''; })()}</span><b id="pd-total">${kc(pdTotal({}))} na den</b></div>
       <p class="small muted" style="margin:6px 0 2px">Posuň jezdcem, nebo ťukni na částku a napiš ji přesně. Ťuknutím na název kategorii upravíš.</p>
       ${sorted.map(c => `<div class="sl-row">
         <div class="sl-head cat-head">
           <button type="button" class="em" data-edit-cat="${c.id}">${badge(c)}</button>
-          <button type="button" class="nm" data-edit-cat="${c.id}">${esc(c.name)}<div class="sub">${esc(c.type)}<span data-pd="${c.id}">${pdTxt(c, c.plan)}</span></div></button>
-          <input class="num" inputmode="decimal" data-plan="${c.id}" value="${c.plan}"></div>
-        ${slider(`data-plan-sl="${c.id}" data-c="${colorOf(c)}" aria-label="${esc(c.name)}"`, c.plan, niceMax(Math.max(inc.total, c.plan)))}
+          <button type="button" class="nm" data-edit-cat="${c.id}">${esc(c.name)}<div class="sub">${esc(c.type)}${PCT ? `<span data-kcv="${c.id}"> · ${kc(c.plan)}</span>` : ''}<span data-pd="${c.id}">${pdTxt(c, c.plan)}</span></div></button>
+          <span class="num-unit"><input class="num" inputmode="decimal" data-plan="${c.id}" value="${PCT ? fmtNum(toPct(c.plan)) : c.plan}">${PCT ? '<i>%</i>' : ''}</span></div>
+        ${PCT ? slider(`data-plan-sl="${c.id}" data-c="${colorOf(c)}" aria-label="${esc(c.name)} v procentech"`, toPct(c.plan), 100, 0, 0.5)
+              : slider(`data-plan-sl="${c.id}" data-c="${colorOf(c)}" aria-label="${esc(c.name)}"`, c.plan, niceMax(Math.max(inc.total, c.plan)))}
       </div>`).join('')}
       <div class="btn-row">
         <button type="button" class="btn ghost" id="add-cat">Nová kategorie</button>
@@ -1094,12 +1103,17 @@ function renderPlan() {
   $('#suggest').onclick = () => { pendingSuggestion = suggestPlan(); renderPlan(); };
   $('#sg-apply')?.addEventListener('click', () => { applySuggestion(pendingSuggestion); pendingSuggestion = null; toast('Plán upraven podle historie'); renderPlan(); });
   $('#sg-cancel')?.addEventListener('click', () => { pendingSuggestion = null; renderPlan(); });
-  $$('[data-plan]').forEach(i => i.onchange = async () => { const m = await moneyToCZK(i.value); if (!m) return renderPlan(); const c = cat(i.dataset.plan); manualPlan(c, m.czk); });
+  $$('[data-plan]').forEach(i => i.onchange = async () => {
+    const c = cat(i.dataset.plan);
+    if (PCT) { const v = parseFloat(i.value.replace(/\s|%/g, '').replace(',', '.')); if (!(v >= 0)) return renderPlan(); return manualPlan(c, fromPct(Math.min(100, v))); }
+    const m = await moneyToCZK(i.value); if (!m) return renderPlan(); manualPlan(c, m.czk);
+  });
+  $$('[data-unit]').forEach(b => b.onclick = () => { S.settings.splitUnit = b.dataset.unit; save(); renderPlan(); });
   // koláč rozdělení příjmu – během posouvání se překresluje živě
   const live = {}; let picked = null;
   const drawDonut = () => {
     const items = sorted.map(c => ({ c, v: live[c.id] ?? c.plan })).filter(x => x.v > 0);
-    const sum = items.reduce((a, x) => a + x.v, 0), restV = Math.max(0, inc.total - sum);
+    const sum = items.reduce((a, x) => a + x.v, 0), restV = accMode ? 0 : Math.max(0, inc.total - sum);
     const total = Math.max(sum + restV, 1);
     const R = 15.9155, segs = [...items.map(x => ({ id: x.c.id, v: x.v, col: colorOf(x.c) })), ...(restV ? [{ id: 'rest', v: restV, col: 'var(--line)' }] : [])];
     let off = 0;
@@ -1109,6 +1123,7 @@ function renderPlan() {
     const over = sum - inc.total;
     const center = pk ? `<b>${Math.round(pk.v / total * 100)} %</b><span>${esc(pk.c.name)}</span><span>${kc(pk.v)}</span>`
       : picked === 'rest' ? `<b>${Math.round(restV / total * 100)} %</b><span>nerozděleno</span><span>${kc(restV)}</span>`
+      : accMode ? `<b>${kc(sum)}</b><span>na období</span><span>podle stavu účtu</span>`
       : over > 0 ? `<b class="bad">+${kc(over)}</b><span>přes příjem</span>` : `<b>${kc(sum)}</b><span>z ${kc(inc.total)}</span>`;
     $('#donut').innerHTML = `<div class="donut"><svg viewBox="0 0 42 42" role="img" aria-label="Rozdělení příjmu mezi kategorie">${arcs}</svg><div class="donut-c">${center}</div></div>
       <ul class="donut-legend">${items.map(x => `<li data-arc="${x.c.id}" class="${picked === x.c.id ? 'on' : ''}"><i style="background:${colorOf(x.c)}"></i><span>${esc(x.c.name)}</span><b>${Math.round(x.v / total * 100)} %</b></li>`).join('')}
@@ -1119,13 +1134,15 @@ function renderPlan() {
   $$('[data-plan-sl]').forEach(el => {
     el.style.setProperty('--c', el.dataset.c);
     const c = cat(el.dataset.planSl), field = $(`[data-plan="${c.id}"]`);
-    bindSlider(el, v => {
-      field.value = v; live[c.id] = v; drawDonut();
+    bindSlider(el, raw => {
+      const v = PCT ? fromPct(raw) : raw;
+      field.value = PCT ? fmtNum(raw) : v; live[c.id] = v; drawDonut();
+      const kv = $(`[data-kcv="${c.id}"]`); if (kv) kv.textContent = ' · ' + kc(v);
       const pd = $(`[data-pd="${c.id}"]`); if (pd) pd.innerHTML = pdTxt(c, v);
       $('#pd-total').textContent = kc(pdTotal(live)) + ' na den';
       const r = inc.total - (planned - c.plan + v);
-      const lbl = $('#rest-lbl'); lbl.textContent = restTxt(r); lbl.className = 'small ' + (r < 0 ? 'bad' : 'muted');
-    }, v => manualPlan(c, v));
+      if (!accMode) { const lbl = $('#rest-lbl'); lbl.textContent = restTxt(r); lbl.className = r < 0 ? 'bad' : 'muted'; }
+    }, raw => manualPlan(c, PCT ? fromPct(raw) : raw));
   });
   $$('[data-edit-cat]').forEach(b => b.onclick = () => openCategorySheet(b.dataset.editCat));
   $('#add-cat').onclick = () => openCategorySheet(null);

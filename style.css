@@ -370,3 +370,11 @@ html { background: var(--bg); }
 
 select.num { -webkit-appearance: none; appearance: none; text-align: right; text-align-last: right; }
 #acc-payday { margin-top: 2px; }
+
+.seg-mini { grid-template-columns: 1fr 1fr; width: 96px; padding: 2px; }
+.seg-mini button { padding: 4px 0; font-size: 13px; }
+.num-unit { position: relative; display: block; }
+.num-unit input { width: 100%; box-sizing: border-box; }
+.num-unit i { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-style: normal; color: var(--muted); pointer-events: none; }
+.num-unit i + * { display: none; }
+.num-unit:has(i) input { padding-right: 30px; }
