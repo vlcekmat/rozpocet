@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.21.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.22.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -1293,9 +1293,14 @@ function openPayCalc() {
     <div class="pc-step"><b>1. Jak pracuješ?</b>
       ${chips('type', [['hpp', 'Pracovní smlouva'], ['dpp', 'DPP'], ['dpc', 'DPČ']], last.type)}
       <p class="small muted pc-help" id="pc-type-help"></p></div>
-    <div class="pc-step"><b>2. Hrubá mzda za měsíc</b>
-      <input class="num" name="gross" inputmode="decimal" value="${last.gross}" placeholder="např. 20000" style="text-align:left">
-      <p class="small muted pc-help">Hrubá = částka ve smlouvě, než se z ní cokoli strhne. Na výplatní pásce bývá jako „hrubá mzda“ nebo „odměna“.</p></div>
+    <div class="pc-step"><b>2. Kolik vyděláš hrubého za měsíc?</b>
+      ${chips('mode', [['month', 'Měsíční částka'], ['hours', 'Hodiny × hodinovka']], last.mode || 'month')}
+      <div id="pc-month-in"><input class="num" name="gross" inputmode="decimal" value="${last.gross}" placeholder="např. 20000" style="text-align:left"></div>
+      <div id="pc-hours-in" class="two">
+        <label>Odpracované hodiny za měsíc<input class="num" name="hours" inputmode="decimal" value="${last.hours || ''}" placeholder="např. 80" style="text-align:left"></label>
+        <label>Hodinovka (hrubá, Kč)<input class="num" name="rate" inputmode="decimal" value="${last.rate || ''}" placeholder="např. 250" style="text-align:left"></label>
+      </div>
+      <p class="small muted pc-help" id="pc-gross-help">Hrubá = částka ve smlouvě, než se z ní cokoli strhne. Na výplatní pásce bývá jako „hrubá mzda“ nebo „odměna“.</p></div>
     <div class="pc-step"><b>3. Podepsal(a) jsi u zaměstnavatele „Prohlášení poplatníka“?</b>
       ${chips('decl', [['yes', 'Ano'], ['no', 'Ne'], ['unk', 'Nevím']], last.decl)}
       <p class="small muted pc-help">Je to formulář, kterým si říkáš o slevu na dani ${kc(PAY.credit)} měsíčně (dřív „růžový papír“). Podepsat ho můžeš jen u jednoho zaměstnavatele za měsíc. Když si nejsi jistý/á, zeptej se mzdové účetní – obvykle se podepisuje při nástupu.</p></div>
@@ -1309,14 +1314,20 @@ function openPayCalc() {
   null);
   const f = $('#sheet-form');
   $('[type=submit]', f).textContent = 'Použít jako pravidelný příjem';
-  const read = () => ({ type: f.type.value, gross: f.gross.value, decl: f.decl.value, student: f.student.value, kids: +f.kids.value });
+  const num = x => parseFloat(String(x || '').replace(/\s/g, '').replace(',', '.'));
+  const read = () => ({ type: f.type.value, mode: f.mode.value, gross: f.gross.value, hours: f.hours.value, rate: f.rate.value, decl: f.decl.value, student: f.student.value, kids: +f.kids.value });
   const help = { hpp: 'Klasická pracovní smlouva (plný i částečný úvazek). Platí se vždy sociální i zdravotní pojištění.',
     dpp: `Dohoda o provedení práce – brigády do 300 hodin ročně. Do ${kc(PAY.dpp - 1)} měsíčně se neplatí pojištění.`,
     dpc: `Dohoda o pracovní činnosti – max. polovina úvazku. Od ${kc(PAY.dpc)} měsíčně se platí pojištění.` };
   function calc() {
     const v = read(); S.settings.payCalc = v; localStorage.setItem(KEY, JSON.stringify(S));
     $('#pc-type-help').textContent = help[v.type];
-    const gross = parseFloat(String(v.gross).replace(/\s/g, '').replace(',', '.'));
+    const byHours = v.mode === 'hours';
+    $('#pc-month-in').hidden = byHours; $('#pc-hours-in').style.display = byHours ? '' : 'none';
+    const gross = byHours ? Math.round(num(v.hours) * num(v.rate) * 100) / 100 : num(v.gross);
+    $('#pc-gross-help').innerHTML = byHours
+      ? (gross > 0 ? `${fmtNum(num(v.hours))} h × ${kcx(num(v.rate))} = <b>${kcx(gross)}</b> hrubého.` : 'Hodinovka je hrubá částka za hodinu ze smlouvy.') + (v.type === 'dpp' ? ' Na DPP můžeš u jednoho zaměstnavatele odpracovat max. 300 hodin za rok.' : '')
+      : 'Hrubá = částka ve smlouvě, než se z ní cokoli strhne. Na výplatní pásce bývá jako „hrubá mzda“ nebo „odměna“.';
     if (!(gross > 0)) { $('#pc-result').innerHTML = ''; return null; }
     const unk = v.decl === 'unk';
     const r = netPay({ type: v.type, gross, decl: v.decl === 'yes' || unk, student: v.student === 'yes', kids: v.kids });
