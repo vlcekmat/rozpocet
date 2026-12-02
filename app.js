@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.6.1';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.7.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -589,6 +589,18 @@ function renderAdd() {
   const food = activeCats().find(c => /jídl|jidl/i.test(c.name));
   $('#desc').placeholder = food ? `Popis (jinak „${mealName()}“ / název kategorie)` : 'Popis (nepovinné)';
 
+  // očekávané výdaje – jedním ťuknutím zaplaceno (když je naťukaná částka, zapíše se ta)
+  const today = todayISO();
+  const due = [...S.expected].sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'));
+  $('#due').innerHTML = due.length ? `<div class="due-head small muted">Čeká na zaplacení – ťukni po zaplacení</div><div class="quick">${due.map(x => {
+    const late = x.date && x.date <= today;
+    return `<button type="button" class="due-btn ${late ? 'late' : ''}" data-due="${x.id}"><i class="dot" style="--c:${colorOf(cat(x.catId))}"></i>${esc(x.desc)} <b>${kc(expAmount(x))}</b>${x.date ? `<span class="when">${x.date < today ? 'po splatnosti' : x.date === today ? 'dnes' : fmtDate(x.date)}</span>` : ''}</button>`;
+  }).join('')}</div>` : '';
+  $$('#due [data-due]').forEach(b => b.onclick = () => {
+    if (!parseAmount()) return payExpected(b.dataset.due);
+    const m = entryMoney(); if (m) payExpected(b.dataset.due, m);
+  });
+
   // rychlé volby
   const q = quickPresets();
   $('#quick').innerHTML = q.map((x, i) =>
@@ -625,6 +637,25 @@ function renderAdd() {
 }
 
 function parseAmount() { const n = parseFloat((entry.amount || '').replace(',', '.')); return n > 0 ? Math.round(n * 100) / 100 : 0; }
+
+/* Očekávaný výdaj → zaplacený výdaj. `money` = skutečně zaplacená částka (jinak plánovaná). */
+function payExpected(id, money = null) {
+  const x = S.expected.find(e => e.id === id);
+  if (!x) return;
+  const c = cat(x.catId) || activeCats().find(c => c.type === 'Rezerva') || activeCats()[0];
+  const planned = { czk: expAmount(x), orig: x.orig ? { ...x.orig, ...toCZK(x.orig.amount, x.orig.cur)?.orig } : null };
+  const m = money || planned;
+  const e = { id: uid(), amount: m.czk, ...(m.orig ? { orig: m.orig } : {}), catId: c.id, desc: x.desc, date: entry.date || todayISO(), ts: Date.now(), fromExpected: true,
+    ...(entry.src === 'cash' ? { src: 'cash' } : {}) };
+  S.expenses.push(e); S.expected = S.expected.filter(y => y.id !== x.id);
+  entry.amount = ''; entry.date = null; entry.src = 'main';
+  save();
+  if (navigator.vibrate) navigator.vibrate(15);
+  const diff = Math.round(m.czk - planned.czk);
+  toast(`Zaplaceno: ${esc(x.desc)} ${m.orig ? origTxt(m.orig) + ' = ' : ''}${kcx(m.czk)} → ${esc(c.name)}${diff ? ` (o ${kc(Math.abs(diff))} ${diff > 0 ? 'víc' : 'míň'} než plán)` : ''}`,
+    { label: 'Zpět', fn: () => { S.expenses = S.expenses.filter(y => y.id !== e.id); S.expected.push(x); save(); render(); } });
+  render();
+}
 
 /* zadaná částka v aktuální měně → Kč (synchronně z uložených kurzů) */
 function entryMoney() {
@@ -889,13 +920,7 @@ function renderPlan() {
   $('#replan')?.addEventListener('click', () => { const r = replanFromAccount(); renderPlan(); if (r && !r.changed) toast('Rozpočet už odpovídá stavu účtu'); else replanToast(r); });
   $$('[data-exp-edit]').forEach(b => b.onclick = () => openExpectedSheet(b.dataset.expEdit));
   $$('[data-exp-del]').forEach(b => b.onclick = () => { S.expected = S.expected.filter(x => x.id !== b.dataset.expDel); save(); renderPlan(); });
-  $$('[data-exp-paid]').forEach(b => b.onclick = () => {
-    const x = S.expected.find(e => e.id === b.dataset.expPaid);
-    const c = cat(x.catId) || activeCats().find(c => c.type === 'Rezerva') || activeCats()[0];
-    const e = { id: uid(), amount: expAmount(x), ...(x.orig ? { orig: { ...x.orig, ...toCZK(x.orig.amount, x.orig.cur)?.orig } } : {}), catId: c.id, desc: x.desc, date: todayISO(), ts: Date.now(), fromExpected: true };
-    S.expenses.push(e); S.expected = S.expected.filter(y => y.id !== x.id); save(); renderPlan();
-    toast(`Zapsáno jako výdaj: ${esc(x.desc)} → ${esc(c.name)}`, { label: 'Zpět', fn: () => { S.expenses = S.expenses.filter(y => y.id !== e.id); S.expected.push(x); save(); render(); } });
-  });
+  $$('[data-exp-paid]').forEach(b => b.onclick = () => payExpected(b.dataset.expPaid));
   const incChanged = before => {
     const delta = periodIncome(p).total - before;
     const sv = activeCats().find(c => c.type === 'Spoření');

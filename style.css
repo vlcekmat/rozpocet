@@ -289,3 +289,13 @@ html { background: var(--bg); }
 
 /* plný pruh pod stavovým řádkem – obsah pod ním čistě mizí, nic neprosvítá */
 .status-shade { position: fixed; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: var(--bg); z-index: 15; pointer-events: none; }
+
+/* ---------- čeká na zaplacení (obrazovka Přidat) ---------- */
+.due-head { margin: 2px 2px 4px; }
+#due .quick { padding-bottom: 6px; }
+#due .due-btn { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; border: 1px solid var(--line); background: var(--card);
+  border-radius: 12px; padding: 6px 12px; font-size: 14px; white-space: nowrap; }
+.due-btn b { font-weight: 600; }
+.due-btn .when { font-size: 11px; color: var(--muted); margin-left: 4px; }
+#due .due-btn.late { border-color: var(--warn); }
+.due-btn.late .when { color: var(--warn); font-weight: 600; }
