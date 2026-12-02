@@ -1,0 +1,24 @@
+# 💰 Rozpočet
+
+A small mobile web app (PWA) for planning a monthly budget around your income and logging expenses as quickly as possible.
+
+**Logging an expense:** type the amount → tap a category. That's it. The description fills itself in (Snídaně / Oběd / Svačina / Večeře by time of day for food, otherwise the category name).
+Things you log often (e.g. *Oběd 212 Kč*) show up as quick buttons. One tap saves them.
+
+## Features
+- **Přidat** – numeric keypad, categories sorted by how often you use them, today's remaining limit, Undo after saving
+- **Přehled** – how much is left, how much you can spend today, progress per category, and where you should be based on the day of the month
+- **Historie** – expenses by day, filter by category, edit or delete with a tap, one-off income
+- **Plán** – income for each month (manual, or your regular income as the default); categories of type *Proměnlivé / Fixní / Zábava / Rezerva / Spoření*
+  - **Manual** plan, or **automatic**: at the start of each period the plan is recalculated from your average spending over the last N months. Fixed costs and the reserve stay as they are, and savings get the remainder.
+- Budget period starting on any day (e.g. from payday)
+- Works offline, can be installed to the home screen, light/dark mode
+- Backup / import as JSON, export as CSV
+
+## Privacy
+All data is stored **only in your phone's browser** (localStorage). This repository contains no personal data.
+Make a backup now and then (Plán → ⚙︎ → Záloha).
+
+## Installing on your phone
+1. Open the app in Safari (iPhone) or Chrome (Android).
+2. Share → **Add to Home Screen**.

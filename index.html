@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Rozpočet">
+  <title>Rozpočet</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app">
+    <!-- ADD -->
+    <section id="view-add" class="view active">
+      <div class="add-top">
+        <button id="date-chip" class="chip" type="button">Dnes</button>
+        <input id="date-input" type="date" class="visually-hidden" tabindex="-1">
+        <div id="today-left" class="muted small"></div>
+      </div>
+      <div id="amount" class="amount" aria-live="polite"><span id="amount-num">0</span> <span class="cur">Kč</span></div>
+      <input id="desc" class="desc" type="text" placeholder="Popis (nepovinné)" autocomplete="off" enterkeyhint="done">
+      <div id="quick" class="quick"></div>
+      <div id="keypad" class="keypad">
+        <button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button>
+        <button data-k="4">4</button><button data-k="5">5</button><button data-k="6">6</button>
+        <button data-k="7">7</button><button data-k="8">8</button><button data-k="9">9</button>
+        <button data-k=",">,</button><button data-k="0">0</button><button data-k="back" aria-label="Smazat">⌫</button>
+      </div>
+      <p class="hint muted small">Zadej částku a ťukni na kategorii – hotovo.</p>
+      <div id="cat-grid" class="cat-grid"></div>
+    </section>
+
+    <!-- OVERVIEW -->
+    <section id="view-overview" class="view">
+      <header class="view-head">
+        <button class="icon-btn" data-period="-1" aria-label="Předchozí období">‹</button>
+        <h1 id="ov-title">Přehled</h1>
+        <button class="icon-btn" data-period="1" aria-label="Další období">›</button>
+      </header>
+      <div id="ov-body"></div>
+    </section>
+
+    <!-- HISTORY -->
+    <section id="view-history" class="view">
+      <header class="view-head">
+        <button class="icon-btn" data-period="-1" aria-label="Předchozí období">‹</button>
+        <h1 id="hi-title">Historie</h1>
+        <button class="icon-btn" data-period="1" aria-label="Další období">›</button>
+      </header>
+      <div id="hi-filter" class="filter-row"></div>
+      <div id="hi-body"></div>
+    </section>
+
+    <!-- PLAN -->
+    <section id="view-plan" class="view">
+      <header class="view-head">
+        <span></span>
+        <h1>Plán rozpočtu</h1>
+        <button id="open-settings" class="icon-btn" aria-label="Nastavení">⚙︎</button>
+      </header>
+      <div id="plan-body"></div>
+    </section>
+  </main>
+
+  <nav class="tabbar">
+    <button data-view="add" class="active"><span>＋</span>Přidat</button>
+    <button data-view="overview"><span>◔</span>Přehled</button>
+    <button data-view="history"><span>☰</span>Historie</button>
+    <button data-view="plan"><span>✎</span>Plán</button>
+  </nav>
+
+  <div id="toast" class="toast" role="status"></div>
+
+  <dialog id="sheet" class="sheet"><form method="dialog" id="sheet-form"></form></dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

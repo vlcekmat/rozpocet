@@ -1,0 +1,691 @@
+'use strict';
+
+/* =========================================================
+   Rozpočet – osobní rozpočet v telefonu
+   Data jsou uložená jen v tomto zařízení (localStorage).
+   ========================================================= */
+
+const KEY = 'rozpocet.v1';
+const TYPES = ['Proměnlivé', 'Fixní', 'Zábava', 'Rezerva', 'Spoření'];
+const TYPE_HINT = {
+  'Proměnlivé': 'běžné útraty – denní limit',
+  'Fixní': 'pevná částka (předplatné, lekce)',
+  'Zábava': 'koníčky, měsíční strop',
+  'Rezerva': 'dárky, léky, nečekané',
+  'Spoření': 'dostane zbytek příjmu',
+};
+const DAY_MS = 86400000;
+
+/* ---------- helpers ---------- */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const pad = n => String(n).padStart(2, '0');
+const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseISO = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const todayISO = () => iso(new Date());
+const kc = n => Math.round(n).toLocaleString('cs-CZ') + ' Kč';
+const kcx = n => n.toLocaleString('cs-CZ', { maximumFractionDigits: 2 }) + ' Kč';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const dayTxt = (dl, pre = 'dnes') => dl < 0 ? `<span class="bad">${pre} přes o ${kc(-dl)}</span>` : `${pre} ${dl === null ? '' : kc(dl)}`;
+const round50 = n => Math.max(0, Math.ceil(n / 50) * 50);
+const dayDiff = (a, b) => Math.round((parseISO(b) - parseISO(a)) / DAY_MS);
+const DOW = ['neděle', 'pondělí', 'úterý', 'středa', 'čtvrtek', 'pátek', 'sobota'];
+const fmtDate = s => { const d = parseISO(s); return `${d.getDate()}. ${d.getMonth() + 1}.`; };
+const fmtDay = s => {
+  if (s === todayISO()) return 'Dnes';
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  if (s === iso(y)) return 'Včera';
+  const d = parseISO(s); return `${DOW[d.getDay()]} ${d.getDate()}. ${d.getMonth() + 1}.`;
+};
+
+/* ---------- state ---------- */
+function defaults() {
+  const c = (name, emoji, type, plan, note = '') => ({ id: uid(), name, emoji, type, plan, note, archived: false });
+  return {
+    version: 1,
+    settings: { startDay: 1, autoMonths: 3, planMode: 'manual', lastAutoPeriod: null },
+    incomes: [{ id: uid(), name: 'Výplata', amount: 20000 }],
+    extraIncomes: [],
+    periodIncomes: {},
+    categories: [
+      c('Jídlo', '🍽️', 'Proměnlivé', 5000),
+      c('Doprava a drobnosti', '🅿️', 'Proměnlivé', 600),
+      c('Zábava', '🎉', 'Zábava', 1000),
+      c('Předplatné', '🔁', 'Fixní', 500),
+      c('Rezerva', '🛟', 'Rezerva', 2500),
+      c('Spoření', '🏦', 'Spoření', 10400),
+    ],
+    expenses: [],
+  };
+}
+
+let S = load();
+function load() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) return migrate(JSON.parse(raw));
+  } catch (e) { console.error(e); }
+  return defaults();
+}
+function migrate(s) {
+  const d = defaults();
+  s.settings = { ...d.settings, ...(s.settings || {}) };
+  s.incomes ||= []; s.extraIncomes ||= []; s.categories ||= []; s.expenses ||= [];
+  s.periodIncomes ||= {};   // ruční příjem pro konkrétní období: { '2026-12-01': 18500 }
+  return s;
+}
+function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
+if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+
+const cat = id => S.categories.find(c => c.id === id);
+const activeCats = () => S.categories.filter(c => !c.archived);
+
+/* ---------- periods (rozpočtové období od výplaty) ---------- */
+function clampDay(y, m, d) { return Math.min(d, new Date(y, m + 1, 0).getDate()); }
+function period(offset = 0) {
+  const sd = S.settings.startDay;
+  const now = new Date();
+  let y = now.getFullYear(), m = now.getMonth();
+  if (now.getDate() < clampDay(y, m, sd)) m--;
+  const mk = mm => { const b = new Date(y, mm, 1); return new Date(b.getFullYear(), b.getMonth(), clampDay(b.getFullYear(), b.getMonth(), sd)); };
+  const start = mk(m + offset);
+  const next = mk(m + offset + 1);
+  const end = new Date(next - DAY_MS);
+  const s = iso(start), e = iso(end);
+  const label = sd === 1
+    ? start.toLocaleDateString('cs-CZ', { month: 'long', year: 'numeric' })
+    : `${fmtDate(s)} – ${fmtDate(e)}`;
+  return { start: s, end: e, key: s, label, days: dayDiff(s, e) + 1, offset };
+}
+const inPeriod = (p, date) => date >= p.start && date <= p.end;
+const expensesIn = p => S.expenses.filter(x => inPeriod(p, x.date));
+
+const recurringIncome = () => S.incomes.reduce((a, i) => a + (+i.amount || 0), 0);
+function periodIncome(p) {
+  const manual = S.periodIncomes?.[p.key];
+  const base = manual ?? recurringIncome();
+  const extra = S.extraIncomes.filter(i => inPeriod(p, i.date)).reduce((a, i) => a + i.amount, 0);
+  return { base, extra, total: base + extra, manual: manual != null };
+}
+
+function stats(p) {
+  const ex = expensesIn(p);
+  const byCat = {};
+  for (const x of ex) byCat[x.catId] = (byCat[x.catId] || 0) + x.amount;
+  const today = todayISO();
+  let daysLeft, elapsedFrac;
+  if (today < p.start) { daysLeft = p.days; elapsedFrac = 0; }
+  else if (today > p.end) { daysLeft = 0; elapsedFrac = 1; }
+  else { daysLeft = dayDiff(today, p.end) + 1; elapsedFrac = (dayDiff(p.start, today) + 1) / p.days; }
+  const spent = ex.reduce((a, x) => a + x.amount, 0);
+  return { ex, byCat, spent, daysLeft, elapsedFrac };
+}
+
+/* Kolik můžeš dnes utratit v kategorii (pro Proměnlivé: zbytek / zbývající dny). */
+function dailyLeft(c, st) {
+  const left = c.plan - (st.byCat[c.id] || 0);
+  if (c.type !== 'Proměnlivé' || !st.daysLeft) return null;
+  const today = todayISO();
+  const spentToday = st.ex.filter(x => x.catId === c.id && x.date === today).reduce((a, x) => a + x.amount, 0);
+  // limit na dnešek = (zbytek + co jsem dnes už utratil) / zbývající dny − dnešní útrata
+  return (left + spentToday) / st.daysLeft - spentToday;
+}
+
+/* ---------- automatický plán z historie ---------- */
+function suggestPlan() {
+  const cur = period(0);
+  const N = S.settings.autoMonths;
+  const winStart = period(-N).start;
+  // okno = posledních N období + aktuální až po dnešek
+  const ex = S.expenses.filter(x => x.date >= winStart && x.date <= todayISO());
+  const cats = activeCats();
+  const inc = periodIncome(cur).total;
+  if (!ex.length) return { ok: false, reason: 'Zatím nemáš žádné výdaje za posledních ' + N + ' měsíců.' };
+
+  const dates = ex.map(x => x.date).sort();
+  // počítáme jen dny, kdy jsi skutečně zapisoval/a (od prvního do posledního výdaje)
+  const span = Math.max(1, dayDiff(dates[0], dates[dates.length - 1]) + 1);
+  const scale = cur.days / span;
+  const sums = {};
+  for (const x of ex) sums[x.catId] = (sums[x.catId] || 0) + x.amount;
+
+  const rows = cats.map(c => {
+    const avg = (sums[c.id] || 0) * scale;
+    let next;
+    if (c.type === 'Spoření') next = null;          // dopočítá se
+    else if (!sums[c.id]) next = c.plan;            // bez historie → necháme, jak je
+    else if (c.type === 'Fixní' || c.type === 'Rezerva') next = Math.max(c.plan, round50(avg)); // polštář nesnižujeme
+    else next = round50(avg);
+    return { c, avg, old: c.plan, next };
+  });
+
+  let used = rows.filter(r => r.next !== null).reduce((a, r) => a + r.next, 0);
+  let over = used - inc;
+  const flex = ['Zábava', 'Rezerva', 'Proměnlivé'];
+  // Pokud by historie přesáhla příjem, ořízneme proměnlivé položky (nejdřív zábavu)
+  for (const t of flex) {
+    if (over <= 0) break;
+    for (const r of rows.filter(r => r.c.type === t && r.next > 0)) {
+      if (over <= 0) break;
+      const cut = Math.min(r.next, Math.ceil(over / 50) * 50);
+      r.next -= cut; over -= cut;
+    }
+  }
+  used = rows.filter(r => r.next !== null).reduce((a, r) => a + r.next, 0);
+  const savings = rows.filter(r => r.next === null);
+  const rest = Math.max(0, inc - used);
+  savings.forEach((r, i) => { r.next = i === 0 ? rest : 0; });
+
+  return { ok: true, rows, span, inc, overBy: Math.max(0, used - inc), fewData: span < 14 };
+}
+
+function applySuggestion(sg) {
+  for (const r of sg.rows) r.c.plan = r.next;
+  S.settings.lastAutoPeriod = period(0).key;
+  save();
+}
+
+function autoRollover() {
+  if (S.settings.planMode !== 'auto') return;
+  const key = period(0).key;
+  if (S.settings.lastAutoPeriod === key) return;
+  const sg = suggestPlan();
+  if (sg.ok) { applySuggestion(sg); toast('Nové období – rozpočet přepočítán z historie'); }
+  else { S.settings.lastAutoPeriod = key; save(); }
+}
+
+/* =========================================================
+   UI
+   ========================================================= */
+let view = 'add';
+let viewOffset = 0;      // posun období v Přehledu/Historii
+let histFilter = null;
+const entry = { amount: '', date: null };
+
+function show(v) {
+  view = v;
+  $$('.view').forEach(el => el.classList.toggle('active', el.id === 'view-' + v));
+  $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+  render();
+  window.scrollTo(0, 0);
+}
+function render() {
+  ({ add: renderAdd, overview: renderOverview, history: renderHistory, plan: renderPlan })[view]();
+}
+
+/* ---------- toast ---------- */
+let toastTimer;
+function toast(msg, action) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${msg}</span>` + (action ? `<button type="button">${esc(action.label)}</button>` : '');
+  if (action) $('button', t).onclick = () => { action.fn(); t.classList.remove('show'); };
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), action ? 5000 : 2600);
+}
+
+/* ---------- ADD ---------- */
+function usageRank() {
+  // pořadí kategorií podle toho, jak často je za posledních 60 dní používáš
+  const since = iso(new Date(Date.now() - 60 * DAY_MS));
+  const n = {};
+  for (const x of S.expenses) if (x.date >= since) n[x.catId] = (n[x.catId] || 0) + 1;
+  return n;
+}
+
+function quickPresets() {
+  // časté kombinace popis + kategorie za posledních 90 dní → jedno ťuknutí
+  const since = iso(new Date(Date.now() - 90 * DAY_MS));
+  const groups = new Map();
+  for (const x of S.expenses) {
+    if (x.date < since || !x.desc || !cat(x.catId) || cat(x.catId).archived) continue;
+    const k = x.desc.trim().toLowerCase() + '|' + x.catId;
+    const g = groups.get(k) || { desc: x.desc.trim(), catId: x.catId, n: 0, last: x };
+    g.n++; if ((x.ts || 0) >= (g.last.ts || 0) && x.date >= g.last.date) g.last = x;
+    groups.set(k, g);
+  }
+  return [...groups.values()].filter(g => g.n >= 2).sort((a, b) => b.n - a.n).slice(0, 8)
+    .map(g => ({ desc: g.desc, catId: g.catId, amount: g.last.amount }));
+}
+
+function mealName() {
+  const h = new Date().getHours() + new Date().getMinutes() / 60;
+  if (h < 10.5) return 'Snídaně';
+  if (h < 15) return 'Oběd';
+  if (h < 17.5) return 'Svačina';
+  return 'Večeře';
+}
+function autoDesc(c) {
+  return /jídl|jidl|food|restaur/i.test(c.name) ? mealName() : c.name;
+}
+
+function renderAdd() {
+  const p = period(0);
+  const st = stats(p);
+  $('#amount-num').textContent = entry.amount ? entry.amount.replace('.', ',') : '0';
+  const d = entry.date || todayISO();
+  const chip = $('#date-chip');
+  chip.textContent = d === todayISO() ? '📅 Dnes' : '📅 ' + fmtDay(d);
+  chip.classList.toggle('on', d !== todayISO());
+
+  // dnešní limit pro všechny proměnlivé kategorie dohromady
+  const daily = activeCats().map(c => dailyLeft(c, st)).filter(v => v !== null);
+  const tl = $('#today-left');
+  if (daily.length) {
+    const sum = daily.reduce((a, b) => a + b, 0);
+    tl.innerHTML = `Dnes ještě: <b class="${sum < 0 ? 'bad' : ''}">${kc(sum)}</b>`;
+  } else tl.textContent = '';
+
+  const food = activeCats().find(c => /jídl|jidl/i.test(c.name));
+  $('#desc').placeholder = food ? `Popis (jinak „${mealName()}“ / název kategorie)` : 'Popis (nepovinné)';
+
+  // rychlé volby
+  const q = quickPresets();
+  $('#quick').innerHTML = q.map((x, i) =>
+    `<button type="button" data-q="${i}">${esc(cat(x.catId).emoji)} ${esc(x.desc)} <b>${kcx(x.amount)}</b></button>`).join('');
+  $$('#quick button').forEach(b => b.onclick = () => {
+    const x = q[+b.dataset.q];
+    // pokud je zadaná částka, použij ji místo uložené
+    const amt = parseAmount() || x.amount;
+    addExpense(amt, x.catId, x.desc);
+  });
+
+  // kategorie
+  const rank = usageRank();
+  const cats = activeCats().filter(c => c.type !== 'Spoření' || rank[c.id])
+    .sort((a, b) => (rank[b.id] || 0) - (rank[a.id] || 0) || S.categories.indexOf(a) - S.categories.indexOf(b));
+  const savings = activeCats().filter(c => c.type === 'Spoření' && !rank[c.id]);
+  $('#cat-grid').innerHTML = [...cats, ...savings].map(c => {
+    const spent = st.byCat[c.id] || 0;
+    const left = c.plan - spent;
+    const pct = c.plan ? Math.min(100, spent / c.plan * 100) : 0;
+    const dl = dailyLeft(c, st);
+    const sub = c.plan ? (dl !== null ? dayTxt(dl) : `zbývá ${kc(left)}`) : '';
+    return `<button type="button" class="cat-btn ${left < 0 ? 'over' : ''}" data-cat="${c.id}">
+      <span class="em">${esc(c.emoji)}</span><span class="nm">${esc(c.name)}</span>
+      <span class="lf">${sub}</span><span class="bar" style="width:${pct}%"></span></button>`;
+  }).join('');
+  $$('#cat-grid .cat-btn').forEach(b => b.onclick = () => {
+    const amt = parseAmount();
+    if (!amt) { const a = $('#amount'); a.classList.remove('shake'); void a.offsetWidth; a.classList.add('shake'); return; }
+    const c = cat(b.dataset.cat);
+    addExpense(amt, c.id, $('#desc').value.trim() || autoDesc(c));
+  });
+}
+
+function parseAmount() { const n = parseFloat((entry.amount || '').replace(',', '.')); return n > 0 ? Math.round(n * 100) / 100 : 0; }
+
+function addExpense(amount, catId, desc) {
+  const x = { id: uid(), amount, catId, desc, date: entry.date || todayISO(), ts: Date.now() };
+  S.expenses.push(x); save();
+  entry.amount = ''; entry.date = null; $('#desc').value = '';
+  if (navigator.vibrate) navigator.vibrate(15);
+  const c = cat(catId);
+  const st = stats(period(0));
+  const dl = dailyLeft(c, st);
+  const info = dl !== null ? (dl < 0 ? ` · dnes přes o ${kc(-dl)}` : ` · dnes zbývá ${kc(dl)}`) : (c.plan ? ` · zbývá ${kc(c.plan - (st.byCat[c.id] || 0))}` : '');
+  toast(`✓ ${esc(desc)} ${kcx(amount)} → ${esc(c.emoji)}${info}`, {
+    label: 'Zpět', fn: () => { S.expenses = S.expenses.filter(e => e.id !== x.id); save(); render(); },
+  });
+  render();
+}
+
+function keypadPress(k) {
+  let a = entry.amount;
+  if (k === 'back') a = a.slice(0, -1);
+  else if (k === ',') { if (!a.includes(',')) a = (a || '0') + ','; }
+  else {
+    if (a.includes(',') && a.split(',')[1].length >= 2) return;
+    if (a === '0') a = '';
+    if (a.replace(',', '').length >= 7) return;
+    a += k;
+  }
+  entry.amount = a;
+  $('#amount-num').textContent = a || '0';
+}
+
+/* ---------- OVERVIEW ---------- */
+function renderOverview() {
+  const p = period(viewOffset);
+  const st = stats(p);
+  const inc = periodIncome(p);
+  const cats = activeCats();
+  const planned = cats.reduce((a, c) => a + c.plan, 0);
+  const left = planned - st.spent;
+  $('#ov-title').textContent = p.label;
+
+  const varCats = cats.filter(c => c.type === 'Proměnlivé');
+  const dailyTotal = varCats.map(c => dailyLeft(c, st)).filter(v => v !== null).reduce((a, b) => a + b, 0);
+  const unplanned = inc.total - planned;
+
+  const order = TYPES;
+  const sorted = [...cats].sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type));
+  // výdaje v archivovaných / smazaných kategoriích
+  const orphan = Object.entries(st.byCat).filter(([id]) => !cats.find(c => c.id === id)).reduce((a, [, v]) => a + v, 0);
+
+  $('#ov-body').innerHTML = `
+    <div class="card">
+      <div class="row"><span class="muted">Zbývá z rozpočtu</span><span class="muted small">${st.daysLeft ? st.daysLeft + ' dní do konce' : 'období skončilo'}</span></div>
+      <div class="big ${left < 0 ? 'bad' : ''}">${kc(left)}</div>
+      <div class="progress"><i class="${st.spent > planned ? 'over' : ''}" style="width:${planned ? Math.min(100, st.spent / planned * 100) : 0}%"></i>
+        <span class="pace" style="left:${st.elapsedFrac * 100}%"></span></div>
+      <div class="stat-grid">
+        <div class="stat"><div class="muted small">Příjem</div><div class="v">${kc(inc.total)}</div></div>
+        <div class="stat"><div class="muted small">Utraceno</div><div class="v">${kc(st.spent)}</div></div>
+        ${viewOffset === 0 && varCats.length ? `<div class="stat"><div class="muted small">Dnes můžeš (běžné)</div><div class="v ${dailyTotal < 0 ? 'bad' : 'good'}">${kc(dailyTotal)}</div></div>` : ''}
+        <div class="stat"><div class="muted small">${unplanned >= 0 ? 'Nerozplánováno' : 'Přeplánováno'}</div><div class="v ${unplanned < 0 ? 'bad' : ''}">${kc(Math.abs(unplanned))}</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Kategorie <span class="muted small" style="font-weight:400">· svislá čárka = kde bys měl/a být podle dne</span></h2>
+      ${sorted.map(c => catLine(c, st)).join('')}
+      ${orphan ? `<div class="cat-line"><div class="row"><span class="t">🗄️ Archivované kategorie</span><span>${kc(orphan)}</span></div></div>` : ''}
+    </div>`;
+}
+
+function catLine(c, st) {
+  const spent = st.byCat[c.id] || 0;
+  const left = c.plan - spent;
+  const pct = c.plan ? spent / c.plan * 100 : (spent ? 100 : 0);
+  const cls = pct > 100 ? 'over' : (pct > st.elapsedFrac * 100 + 10 && c.type !== 'Fixní' && c.type !== 'Spoření' ? 'warn' : '');
+  const dl = viewOffset === 0 ? dailyLeft(c, st) : null;
+  return `<div class="cat-line">
+    <div class="row"><span class="t">${esc(c.emoji)} ${esc(c.name)}<span class="tag">${esc(c.type)}</span></span>
+      <span class="${left < 0 ? 'bad' : ''}">${kc(left)}</span></div>
+    <div class="progress"><i class="${cls}" style="width:${Math.min(100, pct)}%"></i>
+      ${c.type === 'Proměnlivé' || c.type === 'Zábava' ? `<span class="pace" style="left:${st.elapsedFrac * 100}%"></span>` : ''}</div>
+    <div class="row muted small"><span>${kc(spent)} z ${kc(c.plan)}</span>${dl !== null ? `<span>${dl < 0 ? dayTxt(dl) : 'dnes max ' + kc(dl)}</span>` : ''}</div>
+  </div>`;
+}
+
+/* ---------- HISTORY ---------- */
+function renderHistory() {
+  const p = period(viewOffset);
+  $('#hi-title').textContent = p.label;
+  const st = stats(p);
+  const used = [...new Set(st.ex.map(x => x.catId))];
+  $('#hi-filter').innerHTML = `<button type="button" class="chip ${!histFilter ? 'on' : ''}" data-f="">Vše</button>` +
+    used.map(id => { const c = cat(id); return `<button type="button" class="chip ${histFilter === id ? 'on' : ''}" data-f="${id}">${esc(c?.emoji || '🗄️')} ${esc(c?.name || 'Smazaná')}</button>`; }).join('') +
+    `<button type="button" class="chip" data-f="+income">＋ Příjem</button>`;
+  $$('#hi-filter .chip').forEach(b => b.onclick = () => {
+    if (b.dataset.f === '+income') return openIncomeSheet();
+    histFilter = b.dataset.f || null; renderHistory();
+  });
+
+  let items = st.ex.filter(x => !histFilter || x.catId === histFilter).map(x => ({ ...x, kind: 'ex' }));
+  if (!histFilter) items = items.concat(S.extraIncomes.filter(i => inPeriod(p, i.date)).map(i => ({ ...i, kind: 'in' })));
+  items.sort((a, b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0));
+  if (!items.length) { $('#hi-body').innerHTML = '<div class="empty">Žádné záznamy v tomto období.</div>'; return; }
+
+  const days = new Map();
+  for (const x of items) { if (!days.has(x.date)) days.set(x.date, []); days.get(x.date).push(x); }
+  const total = items.filter(x => x.kind === 'ex').reduce((a, x) => a + x.amount, 0);
+  $('#hi-body').innerHTML = `<div class="row muted small" style="padding:0 4px 6px"><span>${items.length} záznamů</span><span>celkem ${kcx(total)}</span></div>` +
+    [...days].map(([d, xs]) => `<div class="day">
+      <div class="day-head"><span>${fmtDay(d)}</span><span>${kcx(xs.filter(x => x.kind === 'ex').reduce((a, x) => a + x.amount, 0))}</span></div>
+      ${xs.map(x => x.kind === 'in'
+        ? `<button type="button" class="tx income" data-in="${x.id}"><span class="em">💰</span><span class="mid"><div class="d">${esc(x.desc || 'Příjem')}</div><div class="c">Mimořádný příjem</div></span><span class="a">+${kcx(x.amount)}</span></button>`
+        : `<button type="button" class="tx" data-ex="${x.id}"><span class="em">${esc(cat(x.catId)?.emoji || '🗄️')}</span><span class="mid"><div class="d">${esc(x.desc)}</div><div class="c">${esc(cat(x.catId)?.name || 'Smazaná kategorie')}</div></span><span class="a">${kcx(x.amount)}</span></button>`).join('')}
+    </div>`).join('');
+  $$('#hi-body [data-ex]').forEach(b => b.onclick = () => openExpenseSheet(b.dataset.ex));
+  $$('#hi-body [data-in]').forEach(b => b.onclick = () => openIncomeSheet(b.dataset.in));
+}
+
+/* ---------- PLAN ---------- */
+let pendingSuggestion = null;
+function renderPlan() {
+  const p = period(0);
+  const inc = periodIncome(p);
+  const cats = activeCats();
+  const planned = cats.reduce((a, c) => a + c.plan, 0);
+  const rest = inc.total - planned;
+  const mode = S.settings.planMode;
+  const sorted = [...cats].sort((a, b) => TYPES.indexOf(a.type) - TYPES.indexOf(b.type));
+  const sg = pendingSuggestion;
+
+  $('#plan-body').innerHTML = `
+    <div class="card">
+      <h2>Příjem v období ${esc(p.label)}</h2>
+      <div class="plan-row" style="grid-template-columns:1fr 130px">
+        <span class="nm">Příjem tento měsíc<div class="sub">${inc.manual ? 'nastaveno ručně' : 'podle pravidelného příjmu'}</div></span>
+        <input class="num" inputmode="decimal" id="period-inc" value="${inc.base}">
+      </div>
+      ${inc.manual ? `<button type="button" class="chip" id="period-inc-reset">↺ Vrátit na pravidelný (${kc(recurringIncome())})</button>` : ''}
+      ${inc.extra ? `<div class="row small muted" style="padding-top:6px"><span>+ jednorázové příjmy v tomto období</span><span>${kc(inc.extra)}</span></div>` : ''}
+      <div class="row" style="margin-top:10px"><b>K rozdělení</b><b>${kc(inc.total)}</b></div>
+      <details style="margin-top:10px"><summary class="small muted">Pravidelný příjem (výchozí pro každý měsíc): ${kc(recurringIncome())}</summary>
+      ${S.incomes.map(i => `<div class="plan-row" style="grid-template-columns:1fr 120px 34px">
+        <input class="num" style="text-align:left" data-inc-name="${i.id}" value="${esc(i.name)}">
+        <input class="num" inputmode="decimal" data-inc-amt="${i.id}" value="${i.amount}">
+        <button type="button" class="icon-btn" style="font-size:18px" data-inc-del="${i.id}" aria-label="Odebrat">✕</button></div>`).join('')}
+      <div class="btn-row"><button type="button" class="btn ghost" id="add-inc">＋ Pravidelný příjem</button></div>
+      </details>
+      <div class="btn-row"><button type="button" class="btn ghost" id="add-extra">＋ Jednorázový příjem</button></div>
+    </div>
+
+    <div class="card">
+      <h2>Jak plánovat</h2>
+      <div class="seg">
+        <button type="button" data-mode="manual" class="${mode === 'manual' ? 'on' : ''}">Ručně</button>
+        <button type="button" data-mode="auto" class="${mode === 'auto' ? 'on' : ''}">Automaticky</button>
+      </div>
+      <p class="small muted" style="margin:8px 0 0">${mode === 'auto'
+        ? `Na začátku každého období se plán sám přepočítá podle průměru tvých výdajů za poslední ${S.settings.autoMonths} měsíce. Fixní položky zůstanou, spoření dostane zbytek. Částky můžeš i tak upravit ručně níže.`
+        : 'Částky nastavuješ sám/sama. Návrh z historie si můžeš kdykoli nechat spočítat tlačítkem.'}</p>
+      <div class="btn-row"><button type="button" class="btn" id="suggest">✨ Navrhnout z historie</button></div>
+      ${sg ? suggestionTable(sg) : ''}
+    </div>
+
+    <div class="card">
+      <div class="row"><h2>Kategorie</h2><span class="small ${rest < 0 ? 'bad' : 'muted'}">${rest >= 0 ? 'nerozděleno ' : 'přes příjem o '}${kc(Math.abs(rest))}</span></div>
+      ${sorted.map(c => `<div class="plan-row">
+        <button type="button" class="em" data-edit-cat="${c.id}">${esc(c.emoji)}</button>
+        <button type="button" class="nm" data-edit-cat="${c.id}">${esc(c.name)}<div class="sub">${esc(c.type)}${c.note ? ' · ' + esc(c.note) : ''}</div></button>
+        <input class="num" inputmode="decimal" data-plan="${c.id}" value="${c.plan}">
+      </div>`).join('')}
+      <div class="btn-row">
+        <button type="button" class="btn ghost" id="add-cat">＋ Kategorie</button>
+        ${rest !== 0 && cats.some(c => c.type === 'Spoření') ? `<button type="button" class="btn ghost" id="rest-save">${rest > 0 ? 'Zbytek do spoření' : 'Srovnat spořením'}</button>` : ''}
+      </div>
+    </div>`;
+
+  $$('[data-inc-name]').forEach(i => i.onchange = () => { S.incomes.find(x => x.id === i.dataset.incName).name = i.value; save(); });
+  $$('[data-inc-amt]').forEach(i => i.onchange = () => { S.incomes.find(x => x.id === i.dataset.incAmt).amount = parseFloat(i.value.replace(',', '.')) || 0; save(); renderPlan(); });
+  $$('[data-inc-del]').forEach(b => b.onclick = () => { S.incomes = S.incomes.filter(x => x.id !== b.dataset.incDel); save(); renderPlan(); });
+  const incChanged = before => {
+    const delta = periodIncome(p).total - before;
+    const sv = activeCats().find(c => c.type === 'Spoření');
+    renderPlan();
+    if (delta && sv) toast(`Příjem ${delta > 0 ? '+' : '−'}${kc(Math.abs(delta))}`, {
+      label: 'Dorovnat spořením', fn: () => { sv.plan = Math.max(0, sv.plan + delta); save(); renderPlan(); } });
+  };
+  $('#period-inc').onchange = e => {
+    const before = inc.total;
+    const v = Math.max(0, parseFloat(e.target.value.replace(/\s/g, '').replace(',', '.')) || 0);
+    if (v === recurringIncome()) delete S.periodIncomes[p.key]; else S.periodIncomes[p.key] = v;
+    save(); incChanged(before);
+  };
+  $('#period-inc-reset')?.addEventListener('click', () => { const before = inc.total; delete S.periodIncomes[p.key]; save(); incChanged(before); });
+  $('#add-inc').onclick = () => { S.incomes.push({ id: uid(), name: 'Příjem', amount: 0 }); save(); renderPlan(); };
+  $('#add-extra').onclick = () => openIncomeSheet();
+  $$('[data-mode]').forEach(b => b.onclick = () => {
+    S.settings.planMode = b.dataset.mode; save();
+    if (b.dataset.mode === 'auto') { pendingSuggestion = suggestPlan(); }
+    renderPlan();
+  });
+  $('#suggest').onclick = () => { pendingSuggestion = suggestPlan(); renderPlan(); };
+  $('#sg-apply')?.addEventListener('click', () => { applySuggestion(pendingSuggestion); pendingSuggestion = null; toast('Plán upraven podle historie'); renderPlan(); });
+  $('#sg-cancel')?.addEventListener('click', () => { pendingSuggestion = null; renderPlan(); });
+  $$('[data-plan]').forEach(i => i.onchange = () => { cat(i.dataset.plan).plan = Math.max(0, parseFloat(i.value.replace(',', '.')) || 0); save(); renderPlan(); });
+  $$('[data-edit-cat]').forEach(b => b.onclick = () => openCategorySheet(b.dataset.editCat));
+  $('#add-cat').onclick = () => openCategorySheet(null);
+  $('#rest-save')?.addEventListener('click', () => {
+    const s = activeCats().find(c => c.type === 'Spoření');
+    s.plan = Math.max(0, s.plan + rest); save(); renderPlan();
+  });
+}
+
+function suggestionTable(sg) {
+  if (!sg.ok) return `<p class="small warn">${esc(sg.reason)}</p>`;
+  return `<table class="suggest" style="margin-top:12px">
+    <tr><th>Kategorie</th><th>Průměr</th><th>Teď</th><th>Návrh</th></tr>
+    ${sg.rows.map(r => `<tr><td>${esc(r.c.emoji)} ${esc(r.c.name)}</td><td class="muted">${r.c.type === 'Spoření' ? '–' : kc(r.avg)}</td><td>${kc(r.old)}</td>
+      <td class="${r.next > r.old ? (r.c.type === 'Spoření' ? 'down' : 'up') : r.next < r.old ? (r.c.type === 'Spoření' ? 'up' : 'down') : ''}"><b>${kc(r.next)}</b></td></tr>`).join('')}
+  </table>
+  <p class="small muted">Spočítáno z ${sg.span} dní zápisů, přepočteno na délku období.${sg.fewData ? ' <span class="warn">Málo dat – návrh je jen orientační.</span>' : ''}${sg.overBy ? ` <span class="bad">Fixní položky přesahují příjem o ${kc(sg.overBy)}.</span>` : ''}</p>
+  <div class="btn-row"><button type="button" class="btn" id="sg-apply">Použít návrh</button><button type="button" class="btn ghost" id="sg-cancel">Zrušit</button></div>`;
+}
+
+/* ---------- sheets (dialogy) ---------- */
+const sheet = () => $('#sheet');
+function openSheet(html, onSubmit, onDelete) {
+  const f = $('#sheet-form');
+  f.innerHTML = html + `<div class="btn-row"><button type="submit" class="btn" value="ok">Uložit</button><button type="button" class="btn ghost" data-close>Zavřít</button></div>`
+    + (onDelete ? `<button type="button" class="btn danger" data-del>Smazat</button>` : '');
+  f.onsubmit = e => { e.preventDefault(); if (onSubmit(new FormData(f)) !== false) { sheet().close(); render(); } };
+  $('[data-close]', f).onclick = () => sheet().close();
+  if (onDelete) $('[data-del]', f).onclick = () => { onDelete(); sheet().close(); render(); };
+  sheet().showModal();
+  const h = $('h3', f); if (h) { h.tabIndex = -1; h.focus(); }   // ať hned nevyskočí klávesnice
+}
+const catOptions = sel => S.categories.filter(c => !c.archived || c.id === sel)
+  .map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.emoji)} ${esc(c.name)}</option>`).join('');
+
+function openExpenseSheet(id) {
+  const x = S.expenses.find(e => e.id === id);
+  openSheet(`<h3>Upravit výdaj</h3>
+    <label>Popis<input name="desc" value="${esc(x.desc)}"></label>
+    <div class="two"><label>Částka (Kč)<input name="amount" inputmode="decimal" value="${x.amount}"></label>
+    <label>Datum<input name="date" type="date" value="${x.date}"></label></div>
+    <label>Kategorie<select name="cat">${catOptions(x.catId)}</select></label>`,
+  fd => {
+    const a = parseFloat(String(fd.get('amount')).replace(',', '.'));
+    if (!(a > 0)) return false;
+    Object.assign(x, { desc: fd.get('desc').trim() || x.desc, amount: a, date: fd.get('date') || x.date, catId: fd.get('cat') }); save();
+  },
+  () => {
+    S.expenses = S.expenses.filter(e => e.id !== id); save();
+    toast('Výdaj smazán', { label: 'Zpět', fn: () => { S.expenses.push(x); save(); render(); } });
+  });
+}
+
+function openIncomeSheet(id) {
+  const x = id ? S.extraIncomes.find(e => e.id === id) : { desc: '', amount: '', date: todayISO() };
+  openSheet(`<h3>${id ? 'Upravit' : 'Přidat'} jednorázový příjem</h3>
+    <p class="small muted" style="margin:0">Přičte se k rozpočtu období, do kterého spadá datum (např. dárek, brigáda, vratka).</p>
+    <label>Popis<input name="desc" value="${esc(x.desc)}" placeholder="např. Brigáda"></label>
+    <div class="two"><label>Částka (Kč)<input name="amount" inputmode="decimal" value="${x.amount}" required></label>
+    <label>Datum<input name="date" type="date" value="${x.date}"></label></div>`,
+  fd => {
+    const a = parseFloat(String(fd.get('amount')).replace(',', '.'));
+    if (!(a > 0)) return false;
+    const v = { desc: fd.get('desc').trim() || 'Příjem', amount: a, date: fd.get('date') || todayISO() };
+    if (id) Object.assign(x, v); else S.extraIncomes.push({ id: uid(), ...v });
+    save();
+  },
+  id ? () => { S.extraIncomes = S.extraIncomes.filter(e => e.id !== id); save(); } : null);
+}
+
+function openCategorySheet(id) {
+  const c = id ? cat(id) : { name: '', emoji: '🏷️', type: 'Proměnlivé', plan: 0, note: '' };
+  const used = id && S.expenses.some(x => x.catId === id);
+  openSheet(`<h3>${id ? 'Upravit kategorii' : 'Nová kategorie'}</h3>
+    <div class="two" style="grid-template-columns:70px 1fr"><label>Ikona<input name="emoji" value="${esc(c.emoji)}" maxlength="4" style="text-align:center;font-size:22px"></label>
+    <label>Název<input name="name" value="${esc(c.name)}" required></label></div>
+    <div class="two"><label>Typ<select name="type">${TYPES.map(t => `<option ${t === c.type ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <label>Plán (Kč / období)<input name="plan" inputmode="decimal" value="${c.plan}"></label></div>
+    <p class="small muted" style="margin:0">${Object.entries(TYPE_HINT).map(([t, h]) => `<b>${t}</b> – ${h}`).join('<br>')}</p>
+    <label>Poznámka<input name="note" value="${esc(c.note || '')}"></label>`,
+  fd => {
+    const v = { name: fd.get('name').trim(), emoji: fd.get('emoji').trim() || '🏷️', type: fd.get('type'), plan: Math.max(0, parseFloat(String(fd.get('plan')).replace(',', '.')) || 0), note: fd.get('note').trim() };
+    if (!v.name) return false;
+    if (id) Object.assign(c, v); else S.categories.push({ id: uid(), archived: false, ...v });
+    save();
+  },
+  id ? () => {
+    if (used) { c.archived = true; toast('Kategorie archivována (výdaje zůstaly v historii)'); }
+    else S.categories = S.categories.filter(x => x.id !== id);
+    save();
+  } : null);
+}
+
+function openSettings() {
+  const s = S.settings;
+  openSheet(`<h3>Nastavení</h3>
+    <div class="two"><label>Období začíná dnem (výplata)<input name="startDay" type="number" min="1" max="28" value="${s.startDay}"></label>
+    <label>Auto-plán z posledních (měsíců)<input name="autoMonths" type="number" min="1" max="12" value="${s.autoMonths}"></label></div>
+    <p class="small muted" style="margin:0">Data jsou uložená jen v tomto telefonu. Občas si udělej zálohu.</p>
+    <div class="btn-row"><button type="button" class="btn ghost" id="exp-json">⬇︎ Záloha (JSON)</button><button type="button" class="btn ghost" id="exp-csv">⬇︎ CSV</button></div>
+    <label class="btn ghost" style="text-align:center;flex-direction:row;justify-content:center;color:var(--accent)">⬆︎ Načíst zálohu / import<input id="imp" type="file" accept="application/json,.json" class="visually-hidden"></label>
+    ${S.categories.some(c => c.archived) ? `<details><summary class="small muted">Archivované kategorie</summary>${S.categories.filter(c => c.archived).map(c => `<div class="row small" style="padding:4px 0">${esc(c.emoji)} ${esc(c.name)}<button type="button" class="chip" data-unarch="${c.id}">Obnovit</button></div>`).join('')}</details>` : ''}
+    <button type="button" class="btn danger" id="wipe">Smazat všechna data</button>`,
+  fd => {
+    s.startDay = Math.min(28, Math.max(1, parseInt(fd.get('startDay')) || 1));
+    s.autoMonths = Math.min(12, Math.max(1, parseInt(fd.get('autoMonths')) || 3));
+    save();
+  });
+  $('#exp-json').onclick = () => download(`rozpocet-${todayISO()}.json`, JSON.stringify(S, null, 1), 'application/json');
+  $('#exp-csv').onclick = () => {
+    const rows = [['Datum', 'Popis', 'Částka (Kč)', 'Kategorie']].concat(
+      [...S.expenses].sort((a, b) => a.date.localeCompare(b.date)).map(x => [x.date, x.desc, String(x.amount).replace('.', ','), cat(x.catId)?.name || '']));
+    download(`vydaje-${todayISO()}.csv`, '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\n'), 'text/csv');
+  };
+  $('#imp').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const data = migrate(JSON.parse(await f.text()));
+      if (!Array.isArray(data.categories) || !Array.isArray(data.expenses)) throw new Error('bad');
+      const merge = S.expenses.length && confirm(`Sloučit s existujícími daty?\n\nOK = přidat (${data.expenses.length} výdajů)\nZrušit = nahradit vše`);
+      if (merge) {
+        const ids = new Set(S.expenses.map(x => x.id));
+        for (const c of data.categories) if (!cat(c.id)) S.categories.push(c);
+        for (const x of data.expenses) if (!ids.has(x.id)) S.expenses.push(x);
+        const iids = new Set(S.extraIncomes.map(x => x.id));
+        for (const x of data.extraIncomes) if (!iids.has(x.id)) S.extraIncomes.push(x);
+        S.periodIncomes = { ...data.periodIncomes, ...S.periodIncomes };
+      } else S = data;
+      save(); sheet().close(); toast(`Načteno: ${data.expenses.length} výdajů`); render();
+    } catch { toast('Soubor se nepodařilo načíst'); }
+  };
+  $$('[data-unarch]').forEach(b => b.onclick = () => { cat(b.dataset.unarch).archived = false; save(); sheet().close(); render(); });
+  $('#wipe').onclick = () => {
+    if (confirm('Opravdu smazat všechny výdaje, kategorie a nastavení? Tohle nejde vrátit.')) { S = defaults(); save(); sheet().close(); render(); }
+  };
+}
+
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/* ---------- wiring ---------- */
+$$('.tabbar button').forEach(b => b.onclick = () => { viewOffset = 0; show(b.dataset.view); });
+$$('#keypad button').forEach(b => b.addEventListener('click', () => keypadPress(b.dataset.k)));
+$$('[data-period]').forEach(b => b.onclick = () => { viewOffset = Math.min(0, viewOffset + +b.dataset.period); render(); });
+$('#open-settings').onclick = openSettings;
+$('#date-chip').onclick = () => {
+  const i = $('#date-input');
+  i.value = entry.date || todayISO(); i.max = todayISO();
+  if (i.showPicker) { try { i.showPicker(); return; } catch {} }
+  i.focus(); i.click();
+};
+$('#date-input').onchange = e => { entry.date = e.target.value && e.target.value !== todayISO() ? e.target.value : null; renderAdd(); };
+$('#desc').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
+// fyzická klávesnice (desktop)
+document.addEventListener('keydown', e => {
+  if (view !== 'add' || e.target.matches('input, select, textarea') || sheet().open) return;
+  if (/^[0-9]$/.test(e.key)) keypadPress(e.key);
+  else if (e.key === ',' || e.key === '.') keypadPress(',');
+  else if (e.key === 'Backspace') keypadPress('back');
+});
+// při návratu do aplikace (z pozadí) obnov data – mohl se změnit den
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { S = load(); autoRollover(); render(); } });
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+autoRollover();
+const startView = new URLSearchParams(location.search).get('v');
+show(['overview', 'history', 'plan'].includes(startView) ? startView : 'add');

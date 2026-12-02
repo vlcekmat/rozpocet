@@ -1,0 +1,5 @@
+.DS_Store
+# osobní data nikdy do veřejného repa
+private/
+*.local.json
+rozpocet-*.json
