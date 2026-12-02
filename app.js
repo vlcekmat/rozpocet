@@ -5,7 +5,25 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
+const APP_VERSION = '1.4.0';
 const KEY = 'rozpocet.v1';
+
+/* Výška aplikace = skutečná výška obrazovky.
+   iPhone v režimu „přidáno na plochu“ s průhledným stavovým řádkem hlásí výšku okna menší
+   o stavový řádek, takže by spodní lišta skončila nad spodním okrajem. */
+function fitHeight() {
+  let h = window.innerHeight;
+  const iosStandalone = navigator.standalone === true;
+  if (iosStandalone) {
+    const portrait = window.matchMedia('(orientation: portrait)').matches;
+    const screenH = portrait ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
+    if (screenH > h && screenH - h < 120) h = screenH;   // doplní chybějící kus (stavový řádek)
+  }
+  document.documentElement.style.setProperty('--app-h', h + 'px');
+}
+fitHeight();
+window.addEventListener('resize', fitHeight);
+window.addEventListener('orientationchange', () => setTimeout(fitHeight, 300));
 const TYPES = ['Proměnlivé', 'Fixní', 'Zábava', 'Rezerva', 'Spoření'];
 const TYPE_HINT = {
   'Proměnlivé': 'běžné útraty – denní limit',
@@ -145,10 +163,125 @@ function migrate(s) {
   s.cash ||= { balance: null, setAt: 0, setDate: null };      // hotovost
   s.savings ||= { balance: null, setAt: 0, setDate: null };   // spořicí účet
   s.transfers ||= [];      // přesuny mezi účty: { id, from, to, amount, date, ts }
-  s.snapshots ||= [];      // denní stav účtů pro graf: { date, main, cash, savings }        // očekávané výdaje: { id, desc, amount, date, catId }   // ruční příjem pro konkrétní období: { '2026-12-01': 18500 }
+  s.snapshots ||= [];
+  s.deleted ||= {};      // denní stav účtů pro graf: { date, main, cash, savings }        // očekávané výdaje: { id, desc, amount, date, catId }   // ruční příjem pro konkrétní období: { '2026-12-01': 18500 }
   return s;
 }
-function save() { snapshot(); localStorage.setItem(KEY, JSON.stringify(S)); }
+function save() {
+  snapshot(); track();
+  localStorage.setItem(KEY, JSON.stringify(S));
+  scheduleSync();
+}
+
+/* ---------- sledování změn (kvůli slučování zálohy z více zařízení) ----------
+   Každá upravená položka dostane čas změny `u`, smazané položky se pamatují v S.deleted,
+   aby se při sloučení se zálohou znovu neobjevily. */
+const COLLS = ['expenses', 'extraIncomes', 'expected', 'transfers', 'categories', 'incomes'];
+let seen = null;   // id → JSON položky při posledním uložení
+const itemSig = x => { const { u, ...rest } = x; return JSON.stringify(rest); };
+function track() {
+  const now = Date.now();
+  S.deleted ||= {};
+  const cur = new Map();
+  for (const k of COLLS) for (const x of S[k] || []) {
+    const sig = itemSig(x);
+    cur.set(x.id, sig);
+    if (seen && seen.get(x.id) !== sig) x.u = now;     // nová nebo upravená
+    delete S.deleted[x.id];                             // vrácené „Zpět“
+  }
+  if (seen) for (const id of seen.keys()) if (!cur.has(id)) S.deleted[id] = now;   // smazané
+  seen = cur;
+  S.updatedAt = now;
+}
+function resetSeen() { seen = new Map(COLLS.flatMap(k => (S[k] || []).map(x => [x.id, itemSig(x)]))); }
+
+/* Sloučí zálohu `r` do lokálních dat `l`. Novější úprava vyhrává, smazané zůstávají smazané. */
+function mergeState(l, r) {
+  r = migrate(r);
+  const del = { ...(r.deleted || {}), ...(l.deleted || {}) };
+  for (const [id, t] of Object.entries(r.deleted || {})) del[id] = Math.max(t, del[id] || 0);
+  for (const k of COLLS) {
+    const m = new Map();
+    for (const x of r[k] || []) m.set(x.id, x);
+    for (const x of l[k] || []) { const o = m.get(x.id); if (!o || (x.u || 0) >= (o.u || 0)) m.set(x.id, x); }
+    l[k] = [...m.values()].filter(x => !(del[x.id] && del[x.id] >= (x.u || 0)));
+  }
+  l.deleted = del;
+  // nastavení a stavy účtů: vyhrává novější zařízení
+  if ((r.updatedAt || 0) > (l.updatedAt || 0)) for (const k of ['settings', 'account', 'cash', 'savings', 'periodIncomes']) l[k] = r[k];
+  const snaps = new Map((r.snapshots || []).map(x => [x.date, x]));
+  for (const x of l.snapshots || []) snaps.set(x.date, x);
+  l.snapshots = [...snaps.values()].sort((a, b) => a.date.localeCompare(b.date));
+  l.updatedAt = Math.max(l.updatedAt || 0, r.updatedAt || 0);
+  return l;
+}
+
+/* ---------- automatická záloha do soukromého GitHub repozitáře ---------- */
+const SYNC_KEY = 'rozpocet.sync';
+const SYNC_FILE = 'rozpocet.json';
+let SYNC = (() => { try { return JSON.parse(localStorage.getItem(SYNC_KEY)); } catch { return null; } })();
+const syncOn = () => !!(SYNC?.repo && SYNC?.token);
+const saveSync = () => localStorage.setItem(SYNC_KEY, JSON.stringify(SYNC));
+const b64enc = str => { const b = new TextEncoder().encode(str); let bin = ''; for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(bin); };
+const b64dec = b64 => new TextDecoder().decode(Uint8Array.from(atob(b64.replace(/\s/g, '')), c => c.charCodeAt(0)));
+async function ghFile(method, body, cfg = SYNC) {
+  return fetch(`https://api.github.com/repos/${cfg.repo}/contents/${SYNC_FILE}`, {
+    method, cache: 'no-store',
+    headers: { Authorization: `Bearer ${cfg.token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+}
+async function pullRemote(cfg = SYNC) {
+  const r = await ghFile('GET', null, cfg);
+  if (r.status === 404) return { data: null, sha: null };
+  if (r.status === 401 || r.status === 403) throw new Error('Token nemá přístup k repozitáři');
+  if (!r.ok) throw new Error('GitHub odpověděl ' + r.status);
+  const j = await r.json();
+  return { data: JSON.parse(b64dec(j.content)), sha: j.sha };
+}
+let syncTimer = null, syncing = null, syncAgain = false;
+function scheduleSync(delay = 2500) {
+  if (!syncOn()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(syncNow, delay);
+}
+async function syncNow() {
+  if (!syncOn()) return;
+  if (syncing) { syncAgain = true; return syncing; }
+  clearTimeout(syncTimer);
+  syncing = (async () => {
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const { data, sha } = await pullRemote();
+        const before = JSON.stringify(S);
+        if (data) { mergeState(S, data); resetSeen(); }
+        const changedLocal = JSON.stringify(S) !== before;
+        if (changedLocal) { localStorage.setItem(KEY, JSON.stringify(S)); if (!sheet().open) render(); }
+        if (data && JSON.stringify(S) === JSON.stringify(migrate(data))) { SYNC.sha = sha; break; }   // záloha už je aktuální
+        const r = await ghFile('PUT', { message: `Záloha ${new Date().toLocaleString('cs-CZ')}`, content: b64enc(JSON.stringify(S)), ...(sha ? { sha } : {}) });
+        if (r.ok) { SYNC.sha = (await r.json()).content.sha; break; }
+        if (r.status !== 409 && r.status !== 422) throw new Error(r.status === 403 || r.status === 401 ? 'Token nemá právo zapisovat' : 'GitHub odpověděl ' + r.status);
+      }
+      Object.assign(SYNC, { lastSync: Date.now(), lastError: null });
+    } catch (e) {
+      SYNC.lastError = navigator.onLine ? String(e.message || e) : 'offline – zálohuje se, až budeš online';
+    } finally {
+      saveSync(); syncing = null;
+      updateSyncBadge();
+      if (syncAgain) { syncAgain = false; scheduleSync(500); }
+    }
+  })();
+  return syncing;
+}
+function syncStatusText() {
+  if (!syncOn()) return { cls: 'warn', t: 'Data jsou jen v tomto telefonu. Zapni zálohu v Nastavení.' };
+  if (SYNC.lastError) return { cls: 'bad', t: 'Záloha selhala: ' + SYNC.lastError };
+  if (!SYNC.lastSync) return { cls: 'muted', t: 'Zálohuji…' };
+  const min = Math.round((Date.now() - SYNC.lastSync) / 60000);
+  return { cls: 'good', t: `Zálohováno ${min < 1 ? 'právě teď' : min < 60 ? `před ${min} min` : new Date(SYNC.lastSync).toLocaleString('cs-CZ')}` };
+}
+function updateSyncBadge() { const el = $('#sync-status'); if (el) { const st = syncStatusText(); el.className = 'small ' + st.cls; el.textContent = st.t; } }
+window.addEventListener('online', () => scheduleSync(500));
 function snapshot() {
   if (typeof balanceOf !== 'function') return;
   const v = { date: todayISO(), main: balanceOf('main'), cash: balanceOf('cash'), savings: balanceOf('savings') };
@@ -727,8 +860,10 @@ function renderPlan() {
         <button type="button" class="btn ghost" id="add-cat">Přidat kategorii</button>
         ${rest !== 0 && cats.some(c => c.type === 'Spoření') ? `<button type="button" class="btn ghost" id="rest-save">${rest > 0 ? 'Zbytek do spoření' : 'Srovnat spořením'}</button>` : ''}
       </div>
-    </div>`;
+    </div>
+    <p class="version"><span id="sync-status"></span><br>Rozpočet · verze ${APP_VERSION}</p>`;
 
+  updateSyncBadge();
   $$('[data-inc-name]').forEach(i => i.onchange = () => { S.incomes.find(x => x.id === i.dataset.incName).name = i.value; save(); });
   $$('[data-inc-amt]').forEach(i => i.onchange = async () => { const m = await moneyToCZK(i.value); if (!m) return renderPlan(); S.incomes.find(x => x.id === i.dataset.incAmt).amount = m.czk; save(); renderPlan(); });
   $$('[data-inc-del]').forEach(b => b.onclick = () => { S.incomes = S.incomes.filter(x => x.id !== b.dataset.incDel); save(); renderPlan(); });
@@ -943,16 +1078,41 @@ function openSettings() {
   openSheet(`<h3>Nastavení</h3>
     <div class="two"><label>Období začíná dnem (výplata)<input name="startDay" type="number" min="1" max="28" value="${s.startDay}"></label>
     <label>Auto-plán z posledních (měsíců)<input name="autoMonths" type="number" min="1" max="12" value="${s.autoMonths}"></label></div>
-    <p class="small muted" style="margin:0">Data jsou uložená jen v tomto telefonu. Občas si udělej zálohu.</p>
+    <h3 style="margin-top:6px">Záloha do cloudu</h3>
+    <p class="small" id="sync-status"></p>
+    <p class="small muted" style="margin:0">Data se po každé změně automaticky uloží do tvého <b>soukromého</b> GitHub repozitáře a při otevření aplikace se z něj stáhnou. Když aplikaci smažeš nebo otevřeš na jiném zařízení, po připojení se vše obnoví.</p>
+    <label>Repozitář<input id="sync-repo" value="${esc(SYNC?.repo || '')}" placeholder="uživatel/rozpocet-data" autocapitalize="off" autocorrect="off"></label>
+    <label>Token<input id="sync-token" type="password" value="${esc(SYNC?.token || '')}" placeholder="github_pat_…" autocapitalize="off" autocorrect="off"></label>
+    <p class="small muted" style="margin:0"><a href="https://github.com/settings/personal-access-tokens/new?name=Rozpocet%20app&description=Zaloha%20dat%20aplikace%20Rozpocet&expires_in=none&contents=write" target="_blank" rel="noopener">Vytvořit token na GitHubu</a> – u „Repository access“ vyber jen svůj datový repozitář, oprávnění <i>Contents: Read and write</i>.</p>
+    <div class="btn-row"><button type="button" class="btn" id="sync-connect">${syncOn() ? 'Zálohovat teď' : 'Připojit'}</button>${syncOn() ? '<button type="button" class="btn ghost" id="sync-off">Odpojit</button>' : ''}</div>
+    <h3 style="margin-top:6px">Soubor</h3>
     <div class="btn-row"><button type="button" class="btn ghost" id="exp-json">Záloha (JSON)</button><button type="button" class="btn ghost" id="exp-csv">Export CSV</button></div>
     <label class="btn ghost" style="text-align:center;flex-direction:row;justify-content:center;color:var(--accent)">Načíst zálohu / import<input id="imp" type="file" accept="application/json,.json" class="visually-hidden"></label>
-    ${S.categories.some(c => c.archived) ? `<details><summary class="small muted">Archivované kategorie</summary>${S.categories.filter(c => c.archived).map(c => `<div class="row small" style="padding:4px 0">${esc(c.emoji)} ${esc(c.name)}<button type="button" class="chip" data-unarch="${c.id}">Obnovit</button></div>`).join('')}</details>` : ''}
-    <button type="button" class="btn danger" id="wipe">Smazat všechna data</button>`,
+    ${S.categories.some(c => c.archived) ? `<details><summary class="small muted">Archivované kategorie</summary>${S.categories.filter(c => c.archived).map(c => `<div class="row small" style="padding:4px 0">${esc(c.name)}<button type="button" class="chip" data-unarch="${c.id}">Obnovit</button></div>`).join('')}</details>` : ''}
+    <button type="button" class="btn danger" id="wipe">Smazat všechna data</button>
+    <p class="version" style="margin:4px 0 0">Verze ${APP_VERSION}${RATES ? ` · kurzy ze dne ${fmtDate(RATES.date)}` : ''}</p>`,
   fd => {
     s.startDay = Math.min(28, Math.max(1, parseInt(fd.get('startDay')) || 1));
     s.autoMonths = Math.min(12, Math.max(1, parseInt(fd.get('autoMonths')) || 3));
     save();
   });
+  updateSyncBadge();
+  $('#sync-connect').onclick = async () => {
+    const cfg = { repo: $('#sync-repo').value.trim().replace(/^https:\/\/github.com\//, '').replace(/\/$/, ''), token: $('#sync-token').value.trim() };
+    if (!/^[\w.-]+\/[\w.-]+$/.test(cfg.repo) || !cfg.token) { toast('Vyplň repozitář (uživatel/název) a token'); return; }
+    const btn = $('#sync-connect'); btn.disabled = true; btn.textContent = 'Připojuji…';
+    try {
+      const { data } = await pullRemote(cfg);
+      const fresh = !SYNC?.repo || SYNC.repo !== cfg.repo;
+      SYNC = { ...(fresh ? {} : SYNC), ...cfg, lastError: null }; saveSync();
+      const restore = !!(data && fresh && !S.expenses.length);   // prázdný telefon → vezmi celou zálohu
+      if (restore) { S = migrate(data); resetSeen(); localStorage.setItem(KEY, JSON.stringify(S)); }
+      await syncNow();
+      if (!SYNC.lastError) toast(restore ? `Obnoveno ze zálohy: ${S.expenses.length} výdajů` : data ? 'Spojeno se zálohou a sloučeno' : 'Záloha zapnutá');
+      sheet().close(); render();
+    } catch (e) { toast(String(e.message || e)); btn.disabled = false; btn.textContent = 'Připojit'; }
+  };
+  $('#sync-off')?.addEventListener('click', () => { SYNC = null; localStorage.removeItem(SYNC_KEY); sheet().close(); render(); toast('Záloha vypnutá (data v telefonu zůstala)'); });
   $('#exp-json').onclick = () => download(`rozpocet-${todayISO()}.json`, JSON.stringify(S, null, 1), 'application/json');
   $('#exp-csv').onclick = () => {
     const rows = [['Datum', 'Popis', 'Částka (Kč)', 'Kategorie']].concat(
@@ -978,13 +1138,13 @@ function openSettings() {
         for (const k of ['cash', 'savings']) if (S[k].balance == null) S[k] = data[k];
         const tids = new Set(S.transfers.map(x => x.id));
         for (const x of data.transfers) if (!tids.has(x.id)) S.transfers.push(x);
-      } else S = data;
+      } else { S = data; resetSeen(); }
       save(); sheet().close(); toast(`Načteno: ${data.expenses.length} výdajů`); render();
     } catch { toast('Soubor se nepodařilo načíst'); }
   };
   $$('[data-unarch]').forEach(b => b.onclick = () => { cat(b.dataset.unarch).archived = false; save(); sheet().close(); render(); });
   $('#wipe').onclick = () => {
-    if (confirm('Opravdu smazat všechny výdaje, kategorie a nastavení? Tohle nejde vrátit.')) { S = defaults(); save(); sheet().close(); render(); }
+    if (confirm('Opravdu smazat všechny výdaje, kategorie a nastavení v tomto telefonu?' + (syncOn() ? ' Záloha v cloudu se tím smaže taky.' : ' Tohle nejde vrátit.'))) { S = defaults(); save(); sheet().close(); render(); }
   };
 }
 
@@ -1176,11 +1336,17 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'Backspace') keypadPress('back');
 });
 // při návratu do aplikace (z pozadí) obnov data – mohl se změnit den
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { S = load(); autoRollover(); render(); fetchRates().then(() => view === 'add' && updateConv()); } });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (syncOn()) syncNow(); return; }                 // odchod z aplikace → hned zálohuj
+  S = load(); resetSeen(); autoRollover(); render(); fetchRates().then(() => view === 'add' && updateConv());
+  if (syncOn()) syncNow();                                                   // návrat → stáhni změny z jiných zařízení
+});
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
+resetSeen();
 autoRollover();
 save();   // zapíše dnešní stav účtů pro graf vývoje
+if (syncOn()) syncNow();
 const startView = new URLSearchParams(location.search).get('v');
 show(['overview', 'history', 'stats', 'plan'].includes(startView) ? startView : 'add');

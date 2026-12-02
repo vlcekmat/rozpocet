@@ -20,9 +20,12 @@ Things you log often (e.g. *Oběd 212 Kč*) show up as quick buttons. One tap sa
 - Works offline, can be installed to the home screen, light/dark mode
 - Backup / import as JSON, export as CSV
 
-## Privacy
-All data is stored **only in your phone's browser** (localStorage). This repository contains no personal data.
-Make a backup now and then (Plán → ⚙︎ → Záloha).
+## Privacy and backup
+Data is stored in your phone's browser. This repository contains no personal data.
+
+**Automatic cloud backup:** Plán → settings → *Záloha do cloudu*. After every change the data is saved to your own **private** GitHub repository (e.g. `rozpocet-data`), and it is downloaded and merged when you open the app. You need a fine-grained token with access to that one repository only (*Contents: Read and write*). On a new phone, or after reinstalling, just connect again and everything is restored.
+
+Note for iPhone: an app added to the Home Screen has its own storage, separate from Safari. Deleting the icon deletes its data too, so turn the backup on first.
 
 ## Installing on your phone
 1. Open the app in Safari (iPhone) or Chrome (Android).
