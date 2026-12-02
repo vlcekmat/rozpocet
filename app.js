@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.11.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.12.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -905,6 +905,11 @@ function renderPlan() {
   const sorted = [...cats].sort((a, b) => TYPES.indexOf(a.type) - TYPES.indexOf(b.type));
   const sg = pendingSuggestion;
 
+  const stP = stats(p);
+  const DAILY = ['Proměnlivé', 'Zábava'];
+  const pdOf = (c, v) => Math.max(0, v - (stP.byCat[c.id] || 0) - (stP.expByCat[c.id] || 0)) / Math.max(1, stP.daysLeft);
+  const pdTxt = (c, v) => DAILY.includes(c.type) ? ` · <b>${kc(pdOf(c, v))} na den</b>` : '';
+  const pdTotal = vals => cats.filter(c => DAILY.includes(c.type)).reduce((t, c) => t + pdOf(c, vals[c.id] ?? c.plan), 0);
   const a = S.account;
   const acc = accountStatus();
   const daysVal = a.endDate && todayISO() <= a.endDate ? dayDiff(todayISO(), a.endDate) + 1 : '';
@@ -973,11 +978,12 @@ function renderPlan() {
     <div class="card">
       <div class="row"><h2>Rozpočet kategorií</h2><span id="rest-lbl" class="small ${rest < 0 ? 'bad' : 'muted'}">${restTxt(rest)}</span></div>
       <div class="donut-wrap" id="donut"></div>
+      <div class="row per-day"><span>Na běžné útraty${stP.daysLeft ? ` (zbývá ${daysTxt(stP.daysLeft)})` : ''}</span><b id="pd-total">${kc(pdTotal({}))} na den</b></div>
       <p class="small muted" style="margin:6px 0 2px">Posuň jezdcem, nebo ťukni na částku a napiš ji přesně. Ťuknutím na název kategorii upravíš.</p>
       ${sorted.map(c => `<div class="sl-row">
         <div class="sl-head cat-head">
           <button type="button" class="em" data-edit-cat="${c.id}">${badge(c)}</button>
-          <button type="button" class="nm" data-edit-cat="${c.id}">${esc(c.name)}<div class="sub">${esc(c.type)}${c.note ? ' · ' + esc(c.note) : ''}</div></button>
+          <button type="button" class="nm" data-edit-cat="${c.id}">${esc(c.name)}<div class="sub">${esc(c.type)}<span data-pd="${c.id}">${pdTxt(c, c.plan)}</span></div></button>
           <input class="num" inputmode="decimal" data-plan="${c.id}" value="${c.plan}"></div>
         ${slider(`data-plan-sl="${c.id}" data-c="${colorOf(c)}" aria-label="${esc(c.name)}"`, c.plan, niceMax(Math.max(inc.total, c.plan)))}
       </div>`).join('')}
@@ -1088,6 +1094,8 @@ function renderPlan() {
     const c = cat(el.dataset.planSl), field = $(`[data-plan="${c.id}"]`);
     bindSlider(el, v => {
       field.value = v; live[c.id] = v; drawDonut();
+      const pd = $(`[data-pd="${c.id}"]`); if (pd) pd.innerHTML = pdTxt(c, v);
+      $('#pd-total').textContent = kc(pdTotal(live)) + ' na den';
       const r = inc.total - (planned - c.plan + v);
       const lbl = $('#rest-lbl'); lbl.textContent = restTxt(r); lbl.className = 'small ' + (r < 0 ? 'bad' : 'muted');
     }, v => manualPlan(c, v));

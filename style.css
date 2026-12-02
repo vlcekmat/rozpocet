@@ -360,3 +360,7 @@ html { background: var(--bg); }
 .donut-legend li b { font-variant-numeric: tabular-nums; font-weight: 600; }
 .donut-legend i { width: 10px; height: 10px; border-radius: 3px; }
 .donut-legend i.rest { background: var(--line); }
+
+.per-day { background: var(--accent-soft); border-radius: 12px; padding: 10px 12px; margin: 4px 0 6px; font-size: 14px; }
+.per-day b { color: var(--accent); }
+.sl-head .sub b { color: var(--ink); font-weight: 600; }
