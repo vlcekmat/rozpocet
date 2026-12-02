@@ -383,3 +383,18 @@ select.num { -webkit-appearance: none; appearance: none; text-align: right; text
 .slider:disabled::-webkit-slider-thumb { box-shadow: none; background: var(--line); }
 input.num[readonly] { color: var(--muted); }
 .rest-to { border-top: 0; padding-top: 2px; }
+
+/* ---------- kalkulačka mzdy ---------- */
+.pc-open { display: flex; flex-direction: column; gap: 2px; width: 100%; margin-top: 10px; padding: 12px; text-align: left;
+  border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 12px; color: var(--ink); font: inherit; }
+.pc-step { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
+.pc-help { margin: 0; }
+.pc-res { border: 1px solid var(--line); border-radius: 14px; padding: 4px 12px 12px; background: var(--bg); }
+.pc-line { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.pc-line p { margin: 2px 0 0; }
+.pc-net { border-bottom: 0; font-size: 17px; }
+.pc-net b { color: var(--accent); font-size: 20px; }
+
+.check-row { display: grid; grid-template-columns: 22px 1fr; gap: 8px; align-items: start; padding: 8px 0 2px; font-size: 14px; }
+.check-row input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--accent); }
+.check-row .sub { display: block; font-size: 12px; color: var(--muted); }

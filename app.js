@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.16.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.18.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -354,6 +354,16 @@ function stats(p) {
 const ACC_NAMES = { main: 'Běžný účet', cash: 'Hotovost', savings: 'Spořicí účet' };
 const accObj = k => k === 'main' ? S.account : S[k];
 const isSaving = x => cat(x.catId)?.type === 'Spoření';
+/* Do kdy musí peníze vystačit: ruční datum, nebo (když není / už prošlo) do dne před další výplatou. */
+const payEnd = () => dayBefore(period(1).start);
+const effEnd = a => a.endDate && a.endDate >= todayISO() ? a.endDate : payEnd();
+/* Výplaty, které přišly od zadání stavu účtu (v den začátku období), když je zapnuté automatické připsání. */
+function paydayCredits(a) {
+  if (S.settings.payIn === false || !a.setDate) return 0;
+  let t = 0;
+  for (let o = 0; o > -24; o--) { const p = period(o); if (p.start <= a.setDate) break; t += periodIncome(p).base; }
+  return t;
+}
 function balanceOf(k) {
   const a = accObj(k);
   if (!a || a.balance == null) return null;
@@ -363,7 +373,7 @@ function balanceOf(k) {
     if ((x.src || 'main') === k) b -= x.amount;            // zaplaceno z tohoto účtu
     if (k === 'savings' && isSaving(x)) b += x.amount;     // výdaj v kategorii Spoření = převod na spořák
   }
-  if (k === 'main') for (const i of S.extraIncomes) if (after(i)) b += i.amount;
+  if (k === 'main') { for (const i of S.extraIncomes) if (after(i)) b += i.amount; b += paydayCredits(a); }
   for (const t of S.transfers) if (after(t)) { if (t.from === k) b -= t.amount; if (t.to === k) b += t.amount; }
   return b;
 }
@@ -377,20 +387,21 @@ const expAmount = x => (x.orig && toCZK(x.orig.amount, x.orig.cur)?.czk) || x.am
 /* ---------- stav účtu: kolik mám, na kolik dní, co mě ještě čeká ---------- */
 function accountStatus() {
   const a = S.account;
-  if (!a || a.balance == null || !a.endDate) return null;
+  if (!a || a.balance == null) return null;
+  const endDate = effEnd(a), autoEnd = endDate !== a.endDate;
   const today = todayISO();
   const after = x => (x.ts || 0) > a.setAt && x.date >= a.setDate;   // jen to, co přibylo po zadání stavu
   const exAfter = S.expenses.filter(after);
   const main = balanceOf('main'), cash = balanceOf('cash') || 0;
   const current = main + cash;                                          // utratit můžu z účtu i z hotovosti
-  const expected = S.expected.filter(x => !x.date || x.date <= a.endDate).reduce((s, x) => s + expAmount(x), 0);   // jen to, co přijde před koncem
+  const expected = S.expected.filter(x => !x.date || x.date <= endDate).reduce((s, x) => s + expAmount(x), 0);   // jen to, co přijde před koncem
   const free = current - expected;
-  const ended = today > a.endDate;
-  const daysLeft = ended ? 0 : dayDiff(today, a.endDate) + 1;
+  const ended = false;
+  const daysLeft = dayDiff(today, endDate) + 1;
   const spentToday = exAfter.filter(x => x.date === today && !x.fromExpected && !isSaving(x)).reduce((s, x) => s + x.amount, 0);
   const perDay = daysLeft ? free / daysLeft : free;
   const todayLeft = daysLeft ? (free + spentToday) / daysLeft - spentToday : free;
-  return { main, cash, savings: balanceOf('savings'), current, expected, free, daysLeft, perDay, todayLeft, spentToday, ended, endDate: a.endDate };
+  return { main, cash, savings: balanceOf('savings'), current, expected, free, daysLeft, perDay, todayLeft, spentToday, ended, endDate, autoEnd };
 }
 
 /* Kolik můžeš dnes utratit v kategorii (pro Proměnlivé: zbytek / zbývající dny). */
@@ -718,7 +729,7 @@ function nextDate(d, r) {
    ID je odvozené z platby a data, takže se na dvou zařízeních nezdvojí a zaplacená se znovu nevytvoří. */
 function syncRecurring() {
   if (!S.recurring) return;
-  const hz = [period(0).end, S.account?.endDate || ''].sort().at(-1);
+  const hz = [period(0).end, S.account?.balance != null ? effEnd(S.account) : (S.account?.endDate || '')].sort().at(-1);
   for (const r of S.recurring) {
     let guard = 0;
     while (r.next && r.next <= hz && guard++ < 60) {
@@ -949,7 +960,8 @@ function renderPlan() {
   const pdTotal = vals => cats.filter(c => c.type === 'Proměnlivé').reduce((t, c) => t + pdOf(c, vals[c.id] ?? c.plan), 0);
   const a = S.account;
   const acc = accountStatus();
-  const daysVal = a.endDate && todayISO() <= a.endDate ? dayDiff(todayISO(), a.endDate) + 1 : '';
+  const endE = effEnd(a), autoE = endE !== a.endDate;
+  const daysVal = dayDiff(todayISO(), endE) + 1;
   $('#plan-body').innerHTML = `
     <div class="card">
       <h2>Stav peněz</h2>
@@ -961,14 +973,15 @@ function renderPlan() {
       <div class="btn-row"><button type="button" class="btn ghost" id="tr-atm">Výběr hotovosti</button><button type="button" class="btn ghost" id="tr-any">Přesun mezi účty</button></div>
       <h2 style="margin-top:12px">Musí to vystačit</h2>
       <div class="sl-row">
-        <div class="sl-head"><span class="nm"><b id="days-lbl">${daysVal ? daysTxt(daysVal) : 'Nenastaveno'}</b><div class="sub" id="days-sub">${a.endDate ? 'do ' + fmtDate(a.endDate) + ' včetně' : 'posuň jezdcem, např. do výplaty'}</div></span>
+        <div class="sl-head"><span class="nm"><b id="days-lbl">${autoE ? 'Do výplaty · ' : ''}${daysTxt(daysVal)}</b><div class="sub" id="days-sub">do ${fmtDate(endE)} včetně${autoE ? ' – po výplatě se samo posune na další' : ''}</div></span>
         <label class="date-pick">Datum<input type="date" id="acc-end" value="${a.endDate || ''}"></label></div>
-        ${a.endDate !== dayBefore(period(1).start) ? `<button type="button" class="chip" id="acc-payday">Do výplaty (${fmtDate(dayBefore(period(1).start))})</button>` : ''}
-        ${slider('id="acc-days-sl" aria-label="Počet dní"', daysVal || (dayDiff(todayISO(), p.end) + 1), Math.max(62, daysVal || 0), 1, 1)}</div>
+        ${!autoE ? `<button type="button" class="chip" id="acc-payday">Do výplaty (${fmtDate(payEnd())}), posouvat samo</button>` : ''}
+        ${slider('id="acc-days-sl" aria-label="Počet dní"', daysVal, Math.max(62, daysVal), 1, 1)}</div>
+      <label class="check-row"><input type="checkbox" id="pay-in" ${S.settings.payIn !== false ? 'checked' : ''}><span>V den výplaty připsat čistý příjem (${kc(recurringIncome())}) na běžný účet automaticky<span class="sub">Do té doby se denní rozpočet počítá jen z peněz, které teď opravdu máš.</span></span></label>
       <h2 style="margin-top:12px">Očekávané výdaje</h2>
       ${S.expected.length ? S.expected.map(x => `<div class="plan-row" style="grid-template-columns:1fr auto auto">
-        <button type="button" class="nm" data-exp-edit="${x.id}">${esc(x.desc)}<div class="sub">${x.recurringId ? 'pravidelná · ' : ''}${x.date ? fmtDate(x.date) + ' · ' : ''}${x.orig ? origTxt(x.orig) + ' ≈ ' : ''}${kc(expAmount(x))}</div></button>
-        <button type="button" class="chip" data-exp-paid="${x.id}">Zaplaceno</button>
+        <button type="button" class="nm" data-exp-edit="${x.id}">${esc(x.desc)}<div class="sub"><span class="${x.date && x.date < todayISO() ? 'warn' : ''}">${x.date && x.date < todayISO() ? 'po splatnosti' : 'čeká na zaplacení'}</span>${x.date ? ' · ' + fmtDate(x.date) : ''} · ${x.orig ? origTxt(x.orig) + ' ≈ ' : ''}${kc(expAmount(x))}${x.recurringId ? ' · pravidelná' : ''}</div></button>
+        <button type="button" class="chip" data-exp-paid="${x.id}">Zaplatit</button>
         <button type="button" class="icon-btn" style="font-size:20px" data-exp-del="${x.id}" aria-label="Odebrat">×</button></div>`).join('')
         : '<p class="small muted" style="margin:0">Nájem, předplatné, dárek… cokoli, co tě ještě čeká, než přijdou další peníze.</p>'}
       <div class="btn-row"><button type="button" class="btn ghost" id="exp-add">Přidat očekávaný výdaj</button></div>
@@ -1002,6 +1015,7 @@ function renderPlan() {
       <div class="btn-row"><button type="button" class="btn ghost" id="add-inc">Přidat pravidelný příjem</button></div>
       </details>
       <div class="btn-row"><button type="button" class="btn ghost" id="add-extra">Přidat jednorázový příjem</button></div>
+      <button type="button" class="pc-open" id="pay-calc"><b>Kalkulačka čisté mzdy</b><span class="small muted">Kolik ti z hrubé mzdy opravdu přijde na účet? Provede tě daněmi a pojištěním krok po kroku.</span></button>
     </div>
 
     <div class="card">
@@ -1076,6 +1090,7 @@ function renderPlan() {
     bindSlider(el, v => { field.value = fmtNum(v); if (k !== 'savings' && acc) previewPerDay(acc.current - old + v, acc.endDate); },
       v => { setBalance(k, v); save(); const r = k !== 'savings' ? replanFromAccount() : null; renderPlan(); replanToast(r); });
   });
+  $('#pay-in').onchange = e => { S.settings.payIn = e.target.checked; save(); const r = replanFromAccount(); renderPlan(); replanToast(r); };
   $('#acc-end').onchange = e => { S.account.endDate = e.target.value || null; save(); const r = replanFromAccount(); renderPlan(); replanToast(r); };
   $('#exp-add').onclick = () => openExpectedSheet();
   $('#rec-add').onclick = () => openRecurringSheet(null);
@@ -1110,12 +1125,13 @@ function renderPlan() {
     toast(`Výplata ${e.target.value}. dne – období teď ${esc(period(0).label)}`);
   };
   $('#acc-payday')?.addEventListener('click', () => {
-    S.account.endDate = dayBefore(period(1).start); save();
+    S.account.endDate = null; save();
     const r = replanFromAccount(); renderPlan(); replanToast(r);
   });
   $('#period-inc-reset')?.addEventListener('click', () => { const before = inc.total; delete S.periodIncomes[p.key]; save(); incChanged(before); });
   $('#add-inc').onclick = () => { S.incomes.push({ id: uid(), name: 'Příjem', amount: 0 }); save(); renderPlan(); };
   $('#add-extra').onclick = () => openIncomeSheet();
+  $('#pay-calc').onclick = () => openPayCalc();
   $$('[data-mode]').forEach(b => b.onclick = () => {
     S.settings.planMode = b.dataset.mode; save();
     if (b.dataset.mode === 'auto') { pendingSuggestion = suggestPlan(); }
@@ -1194,6 +1210,103 @@ function manualPlan(c, v) {
   const r = setPlanManually(c, v);
   renderPlan();
   if (r && r.changed) { r.old = before; r.weights = wBefore; r.msg = `${esc(c.name)} ${kc(c.plan)}, ostatní kategorie dorovnány ve tvém poměru`; replanToast(r); }
+}
+
+/* ---------- kalkulačka čisté mzdy (ČR, sazby 2026) ---------- */
+const PAY = { year: 2026, soc: 0.071, hea: 0.045, credit: 2570, high: 146901, minWage: 22400, dpp: 12000, dpc: 4500,
+  kids: [1267, 1860, 2320], empSoc: 0.248, empHea: 0.09 };
+function netPay({ type, gross, decl, student, kids }) {
+  const g = Math.max(0, gross || 0);
+  const insured = type === 'hpp' || (type === 'dpp' && g >= PAY.dpp) || (type === 'dpc' && g >= PAY.dpc);
+  const soc = insured ? Math.ceil(g * PAY.soc) : 0;
+  const topUp = insured && type === 'hpp' && !student && g < PAY.minWage ? Math.ceil((PAY.minWage - g) * 0.135) : 0;
+  const hea = insured ? Math.ceil(g * PAY.hea) + topUp : 0;
+  const withholding = !decl && ((type === 'dpp' && g < PAY.dpp) || (type === 'dpc' && g < PAY.dpc));
+  let tax = 0, credit = 0, kidsCr = 0, bonus = 0, taxRaw;
+  if (withholding) tax = taxRaw = Math.floor(g * 0.15);
+  else {
+    const base = g > 100 ? Math.ceil(g / 100) * 100 : g;
+    taxRaw = Math.ceil(base * 0.15 + Math.max(0, base - PAY.high) * 0.08);
+    credit = decl ? Math.min(taxRaw, PAY.credit) : 0;
+    let t = taxRaw - credit;
+    if (decl) for (let i = 0; i < kids; i++) kidsCr += PAY.kids[Math.min(i, 2)];
+    t -= kidsCr;
+    if (t < 0) { bonus = g >= PAY.minWage / 2 ? -t : 0; t = 0; }
+    tax = t;
+  }
+  const net = g - soc - hea - tax + bonus;
+  const employer = insured ? Math.ceil(g * PAY.empSoc) + Math.ceil(g * PAY.empHea) : 0;
+  return { g, insured, soc, hea, topUp, withholding, taxRaw, credit, kidsCr, bonus, tax, net, employer };
+}
+
+function openPayCalc() {
+  const last = S.settings.payCalc || { type: 'hpp', gross: '', decl: 'yes', student: 'yes', kids: 0 };
+  const chips = (name, opts, val) => `<div class="type-pick">${opts.map(([v, t]) => `<label><input type="radio" name="${name}" value="${v}" ${String(val) === String(v) ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>`;
+  openSheet(`<h3>Kalkulačka čisté mzdy</h3>
+    <p class="small muted" style="margin:0">Provede tě tím, kolik ti z hrubé mzdy opravdu přijde na účet. Sazby pro rok ${PAY.year}.</p>
+    <div class="pc-step"><b>1. Jak pracuješ?</b>
+      ${chips('type', [['hpp', 'Pracovní smlouva'], ['dpp', 'DPP'], ['dpc', 'DPČ']], last.type)}
+      <p class="small muted pc-help" id="pc-type-help"></p></div>
+    <div class="pc-step"><b>2. Hrubá mzda za měsíc</b>
+      <input class="num" name="gross" inputmode="decimal" value="${last.gross}" placeholder="např. 20000" style="text-align:left">
+      <p class="small muted pc-help">Hrubá = částka ve smlouvě, než se z ní cokoli strhne. Na výplatní pásce bývá jako „hrubá mzda“ nebo „odměna“.</p></div>
+    <div class="pc-step"><b>3. Podepsal(a) jsi u zaměstnavatele „Prohlášení poplatníka“?</b>
+      ${chips('decl', [['yes', 'Ano'], ['no', 'Ne'], ['unk', 'Nevím']], last.decl)}
+      <p class="small muted pc-help">Je to formulář, kterým si říkáš o slevu na dani ${kc(PAY.credit)} měsíčně (dřív „růžový papír“). Podepsat ho můžeš jen u jednoho zaměstnavatele za měsíc. Když si nejsi jistý/á, zeptej se mzdové účetní – obvykle se podepisuje při nástupu.</p></div>
+    <div class="pc-step"><b>4. Studuješ (a je ti do 26 let)?</b>
+      ${chips('student', [['yes', 'Ano'], ['no', 'Ne']], last.student)}
+      <p class="small muted pc-help">Za studenty platí zdravotní pojištění stát. Speciální „sleva na studenta“ na dani už od roku 2024 neexistuje.</p></div>
+    <div class="pc-step"><b>5. Kolik máš dětí?</b>
+      ${chips('kids', [[0, 'Žádné'], [1, '1'], [2, '2'], [3, '3 a víc']], last.kids)}</div>
+    <div id="pc-result"></div>`,
+  fd => { const r = calc(); if (!r || !(r.net > 0)) return false; usePay(r.net, false); },
+  null);
+  const f = $('#sheet-form');
+  $('[type=submit]', f).textContent = 'Použít jako pravidelný příjem';
+  const read = () => ({ type: f.type.value, gross: f.gross.value, decl: f.decl.value, student: f.student.value, kids: +f.kids.value });
+  const help = { hpp: 'Klasická pracovní smlouva (plný i částečný úvazek). Platí se vždy sociální i zdravotní pojištění.',
+    dpp: `Dohoda o provedení práce – brigády do 300 hodin ročně. Do ${kc(PAY.dpp - 1)} měsíčně se neplatí pojištění.`,
+    dpc: `Dohoda o pracovní činnosti – max. polovina úvazku. Od ${kc(PAY.dpc)} měsíčně se platí pojištění.` };
+  function calc() {
+    const v = read(); S.settings.payCalc = v; localStorage.setItem(KEY, JSON.stringify(S));
+    $('#pc-type-help').textContent = help[v.type];
+    const gross = parseFloat(String(v.gross).replace(/\s/g, '').replace(',', '.'));
+    if (!(gross > 0)) { $('#pc-result').innerHTML = ''; return null; }
+    const unk = v.decl === 'unk';
+    const r = netPay({ type: v.type, gross, decl: v.decl === 'yes' || unk, student: v.student === 'yes', kids: v.kids });
+    const alt = unk ? netPay({ type: v.type, gross, decl: false, student: v.student === 'yes', kids: v.kids }) : null;
+    const line = (t, val, why, cls = '') => `<div class="pc-line ${cls}"><div class="row"><span>${t}</span><b>${val}</b></div>${why ? `<p class="small muted">${why}</p>` : ''}</div>`;
+    $('#pc-result').innerHTML = `<div class="pc-res">
+      ${line('Hrubá mzda', kc(r.g), '')}
+      ${line('Sociální pojištění (7,1 %)', r.soc ? '− ' + kc(r.soc) : '0 Kč', r.insured ? 'Jde na tvůj budoucí důchod a nemocenskou (peníze, když jsi dlouho nemocný/á).' : `U ${v.type === 'dpp' ? 'DPP do ' + kc(PAY.dpp - 1) : 'DPČ do ' + kc(PAY.dpc - 1)} se pojištění neplatí – ale ta doba se ti ani nepočítá do důchodu.`)}
+      ${line('Zdravotní pojištění (4,5 %)', r.hea ? '− ' + kc(r.hea) : '0 Kč', r.insured ? 'Platí lékaře, nemocnice a léky.' + (r.topUp ? ` Protože vyděláváš míň než minimální mzdu (${kc(PAY.minWage)}) a nejsi student, doplácíš pojištění do minima (${kc(r.topUp)}).` : v.type === 'hpp' && v.student === 'yes' && r.g < PAY.minWage ? ' Jako student nemusíš doplácet do minima – za tebe platí stát.' : '') : (v.student === 'yes' ? 'Za studenty platí zdravotní pojištění stát.' : 'Z této dohody se neplatí – ale pokud nemáš jiný příjem ani nejsi student, musíš si zdravotní pojištění platit sám/sama jako „osoba bez zdanitelných příjmů“.'))}
+      ${r.withholding
+        ? line('Srážková daň (15 %)', '− ' + kc(r.tax), 'Bez podepsaného prohlášení se u malé dohody strhne 15 % a hotovo. Můžeš si ji ale vrátit: po skončení roku podáš daňové přiznání a uplatníš slevu na poplatníka.')
+        : line('Daň z příjmu (15 %)', r.tax ? '− ' + kc(r.tax) : '0 Kč', `Daň vychází ${kc(r.taxRaw)}${r.credit ? `, sleva na poplatníka ji sníží o ${kc(r.credit)}` : ''}${r.kidsCr ? ` a sleva na děti o ${kc(Math.min(r.kidsCr, r.taxRaw - r.credit + r.bonus))}` : ''}.${r.credit && !r.tax ? ' Proto nic neplatíš – do cca ' + kc(Math.floor(PAY.credit / 0.15 / 100) * 100) + ' hrubého je díky slevě daň nulová.' : ''}${!r.credit && v.decl === 'no' ? ' Bez prohlášení nedostaneš slevu ' + kc(PAY.credit) + ' – podepiš ho, nebo si slevu vrať v daňovém přiznání.' : ''}`)}
+      ${r.bonus ? line('Daňový bonus na děti', '+ ' + kc(r.bonus), 'Sleva na děti je vyšší než daň, rozdíl ti stát doplatí.') : ''}
+      ${line('Čistá mzda – přijde ti na účet', kc(r.net), '', 'pc-net')}
+      ${alt ? `<p class="small warn" style="margin:6px 0 0">Nevíš, jestli máš prohlášení podepsané: s ním dostaneš ${kc(r.net)}, bez něj ${kc(alt.net)}. Zkontroluj první výplatní pásku nebo se zeptej mzdové účetní.</p>` : ''}
+      ${r.employer ? `<p class="small muted" style="margin:8px 0 0">Zaměstnavatel za tebe navíc platí ${kc(r.employer)} pojištění (33,8 %) – stojíš ho tedy ${kc(r.g + r.employer)} měsíčně.</p>` : ''}
+      <p class="small muted" style="margin:6px 0 0">Orientační výpočet podle pravidel pro rok ${PAY.year}. Nezahrnuje stravenky, srážky ze mzdy, exekuce ani přesčasy.</p>
+      <button type="button" class="btn ghost" id="pc-month" style="margin-top:8px">Použít jen pro tento měsíc</button>
+    </div>`;
+    $('#pc-month').onclick = () => { usePay(r.net, true); sheet().close(); render(); };
+    return r;
+  }
+  function usePay(net, onlyMonth) {
+    const p = period(0), before = periodIncome(p).total;
+    const v = Math.round(net);
+    if (onlyMonth) S.periodIncomes[p.key] = v;
+    else {
+      if (S.incomes.length) { S.incomes[0].amount = v; if (/^Příjem$/.test(S.incomes[0].name)) S.incomes[0].name = 'Výplata (čistá)'; }
+      else S.incomes.push({ id: uid(), name: 'Výplata (čistá)', amount: v });
+      if (S.periodIncomes[p.key] === v) delete S.periodIncomes[p.key];
+    }
+    absorbRest(); captureWeights(); save();
+    toast(`${onlyMonth ? 'Příjem tento měsíc' : 'Pravidelný příjem'}: ${kc(v)}${before !== periodIncome(p).total ? ` (dřív ${kc(before)})` : ''}`);
+  }
+  f.addEventListener('input', calc); f.addEventListener('change', calc);
+  calc();
 }
 
 function recurringCard() {
@@ -1718,7 +1831,9 @@ document.addEventListener('keydown', e => {
 // při návratu do aplikace (z pozadí) obnov data – mohl se změnit den
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { if (syncOn()) syncNow(); return; }                 // odchod z aplikace → hned zálohuj
-  S = load(); resetSeen(); autoRollover(); absorbRest(); render(); fetchRates().then(() => view === 'add' && updateConv());
+  S = load(); resetSeen(); autoRollover(); absorbRest();
+{ const a = S.account, k = period(0).key;   // po výplatě jednou přepočítat rozpočet z nového stavu účtu
+  if (a.balance != null && a.setDate && k > a.setDate && a.replannedFor !== k) { a.replannedFor = k; replanFromAccount(); } } render(); fetchRates().then(() => view === 'add' && updateConv());
   if (syncOn()) syncNow();                                                   // návrat → stáhni změny z jiných zařízení
   checkUpdate();
 });
