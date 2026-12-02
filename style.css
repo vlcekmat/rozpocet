@@ -440,3 +440,14 @@ button, .chip, .tabbar, .cat-btn, .keypad, .seg, .type-pick, label.sw, .donut-wr
 .sheet { overscroll-behavior: contain; }
 
 input:not([type=range]):not([type=radio]):not([type=checkbox]), select, textarea { font-size: 16px !important; }
+
+.per-day { display: block; }
+.per-day .row { align-items: center; gap: 10px; }
+.per-day .sub { display: block; font-size: 12px; color: var(--muted); }
+.pd-in { width: 140px; flex: 0 0 140px; }
+.pd-in input { color: var(--accent); font-weight: 700; padding-right: 58px; }
+.pd-in i { font-size: 13px; }
+.per-day .slider { --c: var(--accent); }
+
+.num-unit.pd-in input { padding-right: 66px !important; }
+.num-unit.pd-in i { right: 10px; }

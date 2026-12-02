@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.23.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.24.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -983,6 +983,27 @@ function renderPlan() {
   const hz = horizonDays(stP);
   const pdOf = (c, v) => Math.max(0, v - (stP.byCat[c.id] || 0) - (stP.expByCat[c.id] || 0)) / Math.max(1, hz);
   const pdTxt = (c, v) => spreadOf(c) === 'day' ? ` · <b>${kc(pdOf(c, v))} na den</b>` : spreadOf(c) === 'week' ? ` · <b>${kc(pdOf(c, v) * 7)} na týden</b>` : ' · kdykoli';
+  const dayCats = cats.filter(c => spreadOf(c) === 'day');
+  // kolik peněz je k dispozici navíc: zbytková kategorie, nebo nerozdělené peníze
+  const pdAvail = () => { const t = restTarget(); return t ? (dayCats.some(c => c.id === t.id) ? 0 : t.plan) : (accA && !accA.ended ? 0 : Math.max(0, inc.total - cats.reduce((a, c) => a + c.plan, 0))); };
+  const pdMax = () => pdTotal({}) + pdAvail() / Math.max(1, hz);
+  /* Cílový denní rozpočet: denní kategorie se nastaví ve svém poměru tak, aby dohromady dávaly T Kč na den. */
+  function setDailyTarget(T) {
+    T = Math.max(0, Math.min(T, pdMax()));
+    const cur = dayCats.map(c => [c, pdOf(c, c.plan)]), sum = cur.reduce((a, [, v]) => a + v, 0);
+    const before = activeCats().map(x => [x.id, x.plan]), wBefore = activeCats().map(x => [x.id, x.w]);
+    const t = restTarget(); let delta = 0;
+    for (const [c, v] of cur) {
+      const share = sum ? v / sum : 1 / cur.length;
+      const used = (stP.byCat[c.id] || 0) + (stP.expByCat[c.id] || 0);
+      const np = Math.max(0, Math.round((used + T * share * Math.max(1, hz)) / 10) * 10);
+      delta += np - c.plan; c.plan = np;
+    }
+    if (t && !dayCats.some(c => c.id === t.id)) t.plan = Math.max(0, t.plan - delta);
+    captureWeights(); save(); renderPlan();
+    toast(`Denní rozpočet ${kc(T)}${t ? ` · ${esc(t.name)} ${kc(t.plan)}` : ''}`, { label: 'Zpět', fn: () => {
+      before.forEach(([id, v]) => { const c = cat(id); if (c) c.plan = v; }); wBefore.forEach(([id, w]) => { const c = cat(id); if (c) { if (w == null) delete c.w; else c.w = w; } }); save(); render(); } });
+  }
   const pdTotal = vals => cats.filter(c => spreadOf(c) === 'day').reduce((t, c) => t + pdOf(c, vals[c.id] ?? c.plan), 0);
   const a = S.account;
   const acc = accountStatus();
@@ -1065,7 +1086,12 @@ function renderPlan() {
         <span class="nm">Co zbyde, jde do<div class="sub">${accMode ? 'se stavem účtu se dělí vše v tvém poměru' : 'dopočítá se samo při každé změně'}</div></span>
         <select class="num" id="rest-to"><option value="none" ${!restTarget() ? 'selected' : ''}>nikam</option>${cats.filter(c => c.type !== 'Fixní').map(c => `<option value="${c.id}" ${restTarget()?.id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
       </div>
-      <div class="row per-day"><span>Na běžné útraty${(() => { const ac = accountStatus(); return ac && !ac.ended ? ` (do ${fmtDate(ac.endDate)}, ${daysTxt(ac.daysLeft)})` : hz ? ` (zbývá ${daysTxt(hz)})` : ''; })()}</span><b id="pd-total">${kc(pdTotal({}))} na den</b></div>
+      ${cats.some(c => spreadOf(c) === 'day') ? `<div class="per-day">
+        <div class="row"><span>Na běžné útraty<span class="sub">${(() => { const ac = accountStatus(); return ac && !ac.ended ? `do ${fmtDate(ac.endDate)}, ${daysTxt(ac.daysLeft)}` : hz ? `zbývá ${daysTxt(hz)}` : ''; })()}</span></span>
+          <span class="num-unit pd-in"><input class="num" id="pd-target" inputmode="numeric" value="${Math.round(pdTotal({}))}" aria-label="Cílový denní rozpočet"><i>Kč/den</i></span></div>
+        ${slider('id="pd-sl" aria-label="Cílový denní rozpočet"', Math.round(pdTotal({})), Math.max(50, Math.ceil(pdMax() / 50) * 50), 0, 5)}
+        <p class="small muted" style="margin:0">Nastav, kolik chceš denně utrácet. Kategorie s denním přídělem se upraví ve svém poměru, rozdíl jde ${restTarget() ? `z / do kategorie ${esc(restTarget().name)}` : 'z nerozdělených peněz'}.</p>
+      </div>` : ''}
       <p class="small muted" style="margin:6px 0 2px">Posuň jezdcem, nebo ťukni na částku a napiš ji přesně. Ťuknutím na název kategorii upravíš.</p>
       ${sorted.map(c => `<div class="sl-row">
         <div class="sl-head cat-head">
@@ -1178,6 +1204,15 @@ function renderPlan() {
   $('#rest-to').onchange = e => { S.settings.restTo = e.target.value; absorbRest(); captureWeights(); save(); renderPlan(); };
   const tgt = restTarget();
   if (tgt && !accMode) { const sl = $(`[data-plan-sl="${tgt.id}"]`); if (sl) sl.disabled = true; }
+  if ($('#pd-sl')) {
+    let pdWarned = false;
+    bindSlider($('#pd-sl'), v => {
+      const mx = pdMax();
+      if (v > mx) { v = Math.floor(mx); $('#pd-sl').value = v; slFill($('#pd-sl')); if (!pdWarned) { pdWarned = true; if (navigator.vibrate) navigator.vibrate(20); toast(restTarget() ? `Víc už nejde – ${esc(restTarget().name)} je na nule.` : 'Víc už nejde – nic dalšího nezbývá.'); } }
+      $('#pd-target').value = v;
+    }, v => setDailyTarget(Math.min(v, pdMax())));
+    $('#pd-target').onchange = e => { const v = parseFloat(e.target.value.replace(/\s/g, '').replace(',', '.')); if (!(v >= 0)) return renderPlan(); if (v > pdMax()) toast(`Maximum je ${kc(pdMax())} na den – víc v rozpočtu nezbývá.`); setDailyTarget(v); };
+  }
   $$('[data-unit]').forEach(b => b.onclick = () => { S.settings.splitUnit = b.dataset.unit; save(); renderPlan(); });
   // koláč rozdělení příjmu – během posouvání se překresluje živě
   const live = {}; let picked = null;
@@ -1234,7 +1269,7 @@ function renderPlan() {
       drawDonut();
       const kv = $(`[data-kcv="${c.id}"]`); if (kv) kv.textContent = ' · ' + kc(v);
       const pd = $(`[data-pd="${c.id}"]`); if (pd) pd.innerHTML = pdTxt(c, v);
-      $('#pd-total').textContent = kc(pdTotal(live)) + ' na den';
+      const pdi = $('#pd-target'); if (pdi) pdi.value = Math.round(pdTotal(live));
       const r = inc.total - cats.reduce((a, x) => a + (live[x.id] ?? x.plan), 0);
       if (!accMode) { const lbl = $('#rest-lbl'); lbl.textContent = restTxt(r); lbl.className = r < 0 ? 'bad' : 'muted'; }
     }, raw => { warned = false; manualPlan(c, Math.min(capKc ?? Infinity, PCT ? fromPct(+el.value) : +el.value)); });
