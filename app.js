@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.19.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.20.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -1163,8 +1163,12 @@ function renderPlan() {
   $('#sg-cancel')?.addEventListener('click', () => { pendingSuggestion = null; renderPlan(); });
   $$('[data-plan]').forEach(i => i.onchange = async () => {
     const c = cat(i.dataset.plan);
-    if (PCT) { const v = parseFloat(i.value.replace(/\s|%/g, '').replace(',', '.')); if (!(v >= 0)) return renderPlan(); return manualPlan(c, fromPct(Math.min(100, v))); }
-    const m = await moneyToCZK(i.value); if (!m) return renderPlan(); manualPlan(c, m.czk);
+    let want;
+    if (PCT) { const v = parseFloat(i.value.replace(/\s|%/g, '').replace(',', '.')); if (!(v >= 0)) return renderPlan(); want = fromPct(Math.min(100, v)); }
+    else { const m = await moneyToCZK(i.value); if (!m) return renderPlan(); want = m.czk; }
+    const cap = capFor(c);
+    if (cap != null && want > cap) { manualPlan(c, cap); toast(capMsg(c) + ` Nastaveno maximum ${kc(cap)}.`); return; }
+    manualPlan(c, want);
   });
   $('#rest-to').onchange = e => { S.settings.restTo = e.target.value; absorbRest(); captureWeights(); save(); renderPlan(); };
   const tgt = !accMode ? restTarget() : null;
@@ -1172,6 +1176,14 @@ function renderPlan() {
   $$('[data-unit]').forEach(b => b.onclick = () => { S.settings.splitUnit = b.dataset.unit; save(); renderPlan(); });
   // koláč rozdělení příjmu – během posouvání se překresluje živě
   const live = {}; let picked = null;
+  const capSrc = restTarget();
+  // kolik může kategorie maximálně mít: teď + to, co zbývá ve spoření (nebo nerozděleno, když zbytek nikam nejde)
+  function capFor(c) {
+    if (capSrc && capSrc.id === c.id) return null;
+    const avail = capSrc ? capSrc.plan : Math.max(0, inc.total - planned);
+    return c.plan + avail;
+  }
+  const capMsg = c => capSrc ? `Víc už nejde – ${esc(capSrc.name)} je na nule. Uber jiné kategorii.` : 'Víc už nejde – příjem je celý rozdělený. Uber jiné kategorii.';
   const drawDonut = () => {
     const items = sorted.map(c => ({ c, v: live[c.id] ?? c.plan })).filter(x => x.v > 0);
     const sum = items.reduce((a, x) => a + x.v, 0), restV = accMode ? 0 : Math.max(0, inc.total - sum);
@@ -1195,7 +1207,15 @@ function renderPlan() {
   $$('[data-plan-sl]').forEach(el => {
     el.style.setProperty('--c', el.dataset.c);
     const c = cat(el.dataset.planSl), field = $(`[data-plan="${c.id}"]`);
-    bindSlider(el, raw => {
+    // strop: víc, než kolik zbývá ve spoření (zbytkové kategorii), přidat nejde
+    const capKc = capFor(c);
+    let warned = false;
+    bindSlider(el, raw0 => {
+      let raw = raw0;
+      if (capKc != null && (PCT ? fromPct(raw) : raw) > capKc) {
+        raw = PCT ? toPct(capKc) : capKc; el.value = raw; slFill(el);
+        if (!warned) { warned = true; if (navigator.vibrate) navigator.vibrate(20); toast(capMsg(c)); }
+      }
       const v = PCT ? fromPct(raw) : raw;
       field.value = PCT ? fmtNum(raw) : v; live[c.id] = v;
       if (tgt && tgt.id !== c.id) {
@@ -1212,7 +1232,7 @@ function renderPlan() {
       $('#pd-total').textContent = kc(pdTotal(live)) + ' na den';
       const r = inc.total - cats.reduce((a, x) => a + (live[x.id] ?? x.plan), 0);
       if (!accMode) { const lbl = $('#rest-lbl'); lbl.textContent = restTxt(r); lbl.className = r < 0 ? 'bad' : 'muted'; }
-    }, raw => manualPlan(c, PCT ? fromPct(raw) : raw));
+    }, raw => { warned = false; manualPlan(c, Math.min(capKc ?? Infinity, PCT ? fromPct(+el.value) : +el.value)); });
   });
   $$('[data-edit-cat]').forEach(b => b.onclick = () => openCategorySheet(b.dataset.editCat));
   $('#add-cat').onclick = () => openCategorySheet(null);
