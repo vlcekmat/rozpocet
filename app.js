@@ -28,6 +28,9 @@ const kc = n => Math.round(n).toLocaleString('cs-CZ') + ' Kč';
 const kcx = n => n.toLocaleString('cs-CZ', { maximumFractionDigits: 2 }) + ' Kč';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const dayTxt = (dl, pre = 'dnes') => dl < 0 ? `<span class="bad">${pre} přes o ${kc(-dl)}</span>` : `${pre} ${dl === null ? '' : kc(dl)}`;
+const PALETTE = ['#0f766e', '#b45309', '#7c3aed', '#be185d', '#1d4ed8', '#15803d', '#a16207', '#475569', '#c2410c', '#0e7490'];
+const colorOf = c => { if (!c) return '#888'; if (c.color) return c.color; let h = 0; for (const ch of c.id + c.name) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; };
+const badge = (c, cls = '') => `<span class="badge ${cls}" style="--c:${colorOf(c)}">${esc((c?.name || '?').trim().charAt(0).toUpperCase())}</span>`;
 const round50 = n => Math.max(0, Math.ceil(n / 50) * 50);
 const dayDiff = (a, b) => Math.round((parseISO(b) - parseISO(a)) / DAY_MS);
 const DOW = ['neděle', 'pondělí', 'úterý', 'středa', 'čtvrtek', 'pátek', 'sobota'];
@@ -41,20 +44,22 @@ const fmtDay = s => {
 
 /* ---------- state ---------- */
 function defaults() {
-  const c = (name, emoji, type, plan, note = '') => ({ id: uid(), name, emoji, type, plan, note, archived: false });
+  const c = (name, type, plan, note = '') => ({ id: uid(), name, type, plan, note, archived: false });
   return {
     version: 1,
     settings: { startDay: 1, autoMonths: 3, planMode: 'manual', lastAutoPeriod: null },
     incomes: [{ id: uid(), name: 'Výplata', amount: 20000 }],
     extraIncomes: [],
     periodIncomes: {},
+    account: { balance: null, setAt: 0, setDate: null, endDate: null },
+    expected: [],
     categories: [
-      c('Jídlo', '🍽️', 'Proměnlivé', 5000),
-      c('Doprava a drobnosti', '🅿️', 'Proměnlivé', 600),
-      c('Zábava', '🎉', 'Zábava', 1000),
-      c('Předplatné', '🔁', 'Fixní', 500),
-      c('Rezerva', '🛟', 'Rezerva', 2500),
-      c('Spoření', '🏦', 'Spoření', 10400),
+      c('Jídlo', 'Proměnlivé', 5000),
+      c('Doprava a drobnosti', 'Proměnlivé', 600),
+      c('Zábava', 'Zábava', 1000),
+      c('Předplatné', 'Fixní', 500),
+      c('Rezerva', 'Rezerva', 2500),
+      c('Spoření', 'Spoření', 10400),
     ],
     expenses: [],
   };
@@ -72,7 +77,9 @@ function migrate(s) {
   const d = defaults();
   s.settings = { ...d.settings, ...(s.settings || {}) };
   s.incomes ||= []; s.extraIncomes ||= []; s.categories ||= []; s.expenses ||= [];
-  s.periodIncomes ||= {};   // ruční příjem pro konkrétní období: { '2026-12-01': 18500 }
+  s.periodIncomes ||= {};
+  s.account ||= { balance: null, setAt: 0, setDate: null, endDate: null };  // stav účtu
+  s.expected ||= [];        // očekávané výdaje: { id, desc, amount, date, catId }   // ruční příjem pro konkrétní období: { '2026-12-01': 18500 }
   return s;
 }
 function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
@@ -120,6 +127,26 @@ function stats(p) {
   else { daysLeft = dayDiff(today, p.end) + 1; elapsedFrac = (dayDiff(p.start, today) + 1) / p.days; }
   const spent = ex.reduce((a, x) => a + x.amount, 0);
   return { ex, byCat, spent, daysLeft, elapsedFrac };
+}
+
+/* ---------- stav účtu: kolik mám, na kolik dní, co mě ještě čeká ---------- */
+function accountStatus() {
+  const a = S.account;
+  if (!a || a.balance == null || !a.endDate) return null;
+  const today = todayISO();
+  const after = x => (x.ts || 0) > a.setAt && x.date >= a.setDate;   // jen to, co přibylo po zadání stavu
+  const exAfter = S.expenses.filter(after);
+  const spent = exAfter.reduce((s, x) => s + x.amount, 0);
+  const income = S.extraIncomes.filter(after).reduce((s, x) => s + x.amount, 0);
+  const current = a.balance - spent + income;
+  const expected = S.expected.reduce((s, x) => s + x.amount, 0);
+  const free = current - expected;
+  const ended = today > a.endDate;
+  const daysLeft = ended ? 0 : dayDiff(today, a.endDate) + 1;
+  const spentToday = exAfter.filter(x => x.date === today && !x.fromExpected).reduce((s, x) => s + x.amount, 0);
+  const perDay = daysLeft ? free / daysLeft : free;
+  const todayLeft = daysLeft ? (free + spentToday) / daysLeft - spentToday : free;
+  return { current, expected, free, daysLeft, perDay, todayLeft, spentToday, ended, endDate: a.endDate };
 }
 
 /* Kolik můžeš dnes utratit v kategorii (pro Proměnlivé: zbytek / zbývající dny). */
@@ -266,13 +293,16 @@ function renderAdd() {
   $('#amount-num').textContent = entry.amount ? entry.amount.replace('.', ',') : '0';
   const d = entry.date || todayISO();
   const chip = $('#date-chip');
-  chip.textContent = d === todayISO() ? '📅 Dnes' : '📅 ' + fmtDay(d);
+  chip.textContent = d === todayISO() ? 'Dnes' : fmtDay(d);
   chip.classList.toggle('on', d !== todayISO());
 
   // dnešní limit pro všechny proměnlivé kategorie dohromady
   const daily = activeCats().map(c => dailyLeft(c, st)).filter(v => v !== null);
   const tl = $('#today-left');
-  if (daily.length) {
+  const acc = accountStatus();
+  if (acc && !acc.ended) {
+    tl.innerHTML = acc.todayLeft < 0 ? `Dnes přes o <b class="bad">${kc(-acc.todayLeft)}</b>` : `Dnes ještě: <b>${kc(acc.todayLeft)}</b>`;
+  } else if (daily.length) {
     const sum = daily.reduce((a, b) => a + b, 0);
     tl.innerHTML = `Dnes ještě: <b class="${sum < 0 ? 'bad' : ''}">${kc(sum)}</b>`;
   } else tl.textContent = '';
@@ -283,7 +313,7 @@ function renderAdd() {
   // rychlé volby
   const q = quickPresets();
   $('#quick').innerHTML = q.map((x, i) =>
-    `<button type="button" data-q="${i}">${esc(cat(x.catId).emoji)} ${esc(x.desc)} <b>${kcx(x.amount)}</b></button>`).join('');
+    `<button type="button" data-q="${i}"><i class="dot" style="--c:${colorOf(cat(x.catId))}"></i>${esc(x.desc)} <b>${kcx(x.amount)}</b></button>`).join('');
   $$('#quick button').forEach(b => b.onclick = () => {
     const x = q[+b.dataset.q];
     // pokud je zadaná částka, použij ji místo uložené
@@ -303,7 +333,7 @@ function renderAdd() {
     const dl = dailyLeft(c, st);
     const sub = c.plan ? (dl !== null ? dayTxt(dl) : `zbývá ${kc(left)}`) : '';
     return `<button type="button" class="cat-btn ${left < 0 ? 'over' : ''}" data-cat="${c.id}">
-      <span class="em">${esc(c.emoji)}</span><span class="nm">${esc(c.name)}</span>
+      ${badge(c, 'em')}<span class="nm">${esc(c.name)}</span>
       <span class="lf">${sub}</span><span class="bar" style="width:${pct}%"></span></button>`;
   }).join('');
   $$('#cat-grid .cat-btn').forEach(b => b.onclick = () => {
@@ -324,8 +354,9 @@ function addExpense(amount, catId, desc) {
   const c = cat(catId);
   const st = stats(period(0));
   const dl = dailyLeft(c, st);
-  const info = dl !== null ? (dl < 0 ? ` · dnes přes o ${kc(-dl)}` : ` · dnes zbývá ${kc(dl)}`) : (c.plan ? ` · zbývá ${kc(c.plan - (st.byCat[c.id] || 0))}` : '');
-  toast(`✓ ${esc(desc)} ${kcx(amount)} → ${esc(c.emoji)}${info}`, {
+  const acc = accountStatus();
+  const info = acc && !acc.ended ? (acc.todayLeft < 0 ? ` · dnes přes o ${kc(-acc.todayLeft)}` : ` · dnes ještě ${kc(acc.todayLeft)}`) : dl !== null ? (dl < 0 ? ` · dnes přes o ${kc(-dl)}` : ` · dnes zbývá ${kc(dl)}`) : (c.plan ? ` · zbývá ${kc(c.plan - (st.byCat[c.id] || 0))}` : '');
+  toast(`Uloženo: ${esc(desc)} ${kcx(amount)} → ${esc(c.name)}${info}`, {
     label: 'Zpět', fn: () => { S.expenses = S.expenses.filter(e => e.id !== x.id); save(); render(); },
   });
   render();
@@ -364,7 +395,8 @@ function renderOverview() {
   // výdaje v archivovaných / smazaných kategoriích
   const orphan = Object.entries(st.byCat).filter(([id]) => !cats.find(c => c.id === id)).reduce((a, [, v]) => a + v, 0);
 
-  $('#ov-body').innerHTML = `
+  const acc = viewOffset === 0 ? accountStatus() : null;
+  $('#ov-body').innerHTML = (acc ? accountCard(acc) : '') + `
     <div class="card">
       <div class="row"><span class="muted">Zbývá z rozpočtu</span><span class="muted small">${st.daysLeft ? st.daysLeft + ' dní do konce' : 'období skončilo'}</span></div>
       <div class="big ${left < 0 ? 'bad' : ''}">${kc(left)}</div>
@@ -380,8 +412,23 @@ function renderOverview() {
     <div class="card">
       <h2>Kategorie <span class="muted small" style="font-weight:400">· svislá čárka = kde bys měl/a být podle dne</span></h2>
       ${sorted.map(c => catLine(c, st)).join('')}
-      ${orphan ? `<div class="cat-line"><div class="row"><span class="t">🗄️ Archivované kategorie</span><span>${kc(orphan)}</span></div></div>` : ''}
+      ${orphan ? `<div class="cat-line"><div class="row"><span class="t">Archivované kategorie</span><span>${kc(orphan)}</span></div></div>` : ''}
     </div>`;
+}
+
+function accountCard(a) {
+  const up = [...S.expected].sort((x, y) => (x.date || '9999').localeCompare(y.date || '9999'));
+  return `<div class="card">
+    <div class="row"><span class="muted">Stav účtu</span><span class="muted small">${a.ended ? 'termín vypršel – nastav nový v Plánu' : `${a.daysLeft} ${a.daysLeft === 1 ? 'den' : a.daysLeft < 5 ? 'dny' : 'dní'} do ${fmtDate(a.endDate)}`}</span></div>
+    <div class="big ${a.perDay < 0 ? 'bad' : ''}">${kc(a.perDay)} <span class="muted" style="font-size:16px;font-weight:500">na den</span></div>
+    <div class="stat-grid">
+      <div class="stat"><div class="muted small">Na účtu (odhad)</div><div class="v">${kc(a.current)}</div></div>
+      <div class="stat"><div class="muted small">Očekávané výdaje</div><div class="v">${kc(a.expected)}</div></div>
+      <div class="stat"><div class="muted small">Volně k utracení</div><div class="v ${a.free < 0 ? 'bad' : ''}">${kc(a.free)}</div></div>
+      <div class="stat"><div class="muted small">Dnes ještě</div><div class="v ${a.todayLeft < 0 ? 'bad' : 'good'}">${kc(a.todayLeft)}</div></div>
+    </div>
+    ${up.length ? `<div style="margin-top:10px">${up.map(x => `<div class="row small" style="padding:3px 0"><span>${x.date ? fmtDate(x.date) + ' · ' : ''}${esc(x.desc)}</span><span>${kc(x.amount)}</span></div>`).join('')}</div>` : ''}
+  </div>`;
 }
 
 function catLine(c, st) {
@@ -391,7 +438,7 @@ function catLine(c, st) {
   const cls = pct > 100 ? 'over' : (pct > st.elapsedFrac * 100 + 10 && c.type !== 'Fixní' && c.type !== 'Spoření' ? 'warn' : '');
   const dl = viewOffset === 0 ? dailyLeft(c, st) : null;
   return `<div class="cat-line">
-    <div class="row"><span class="t">${esc(c.emoji)} ${esc(c.name)}<span class="tag">${esc(c.type)}</span></span>
+    <div class="row"><span class="t">${badge(c, 'sm')}${esc(c.name)}<span class="tag">${esc(c.type)}</span></span>
       <span class="${left < 0 ? 'bad' : ''}">${kc(left)}</span></div>
     <div class="progress"><i class="${cls}" style="width:${Math.min(100, pct)}%"></i>
       ${c.type === 'Proměnlivé' || c.type === 'Zábava' ? `<span class="pace" style="left:${st.elapsedFrac * 100}%"></span>` : ''}</div>
@@ -406,8 +453,8 @@ function renderHistory() {
   const st = stats(p);
   const used = [...new Set(st.ex.map(x => x.catId))];
   $('#hi-filter').innerHTML = `<button type="button" class="chip ${!histFilter ? 'on' : ''}" data-f="">Vše</button>` +
-    used.map(id => { const c = cat(id); return `<button type="button" class="chip ${histFilter === id ? 'on' : ''}" data-f="${id}">${esc(c?.emoji || '🗄️')} ${esc(c?.name || 'Smazaná')}</button>`; }).join('') +
-    `<button type="button" class="chip" data-f="+income">＋ Příjem</button>`;
+    used.map(id => { const c = cat(id); return `<button type="button" class="chip ${histFilter === id ? 'on' : ''}" data-f="${id}">${esc(c?.name || 'Smazaná')}</button>`; }).join('') +
+    `<button type="button" class="chip" data-f="+income">+ Příjem</button>`;
   $$('#hi-filter .chip').forEach(b => b.onclick = () => {
     if (b.dataset.f === '+income') return openIncomeSheet();
     histFilter = b.dataset.f || null; renderHistory();
@@ -425,8 +472,8 @@ function renderHistory() {
     [...days].map(([d, xs]) => `<div class="day">
       <div class="day-head"><span>${fmtDay(d)}</span><span>${kcx(xs.filter(x => x.kind === 'ex').reduce((a, x) => a + x.amount, 0))}</span></div>
       ${xs.map(x => x.kind === 'in'
-        ? `<button type="button" class="tx income" data-in="${x.id}"><span class="em">💰</span><span class="mid"><div class="d">${esc(x.desc || 'Příjem')}</div><div class="c">Mimořádný příjem</div></span><span class="a">+${kcx(x.amount)}</span></button>`
-        : `<button type="button" class="tx" data-ex="${x.id}"><span class="em">${esc(cat(x.catId)?.emoji || '🗄️')}</span><span class="mid"><div class="d">${esc(x.desc)}</div><div class="c">${esc(cat(x.catId)?.name || 'Smazaná kategorie')}</div></span><span class="a">${kcx(x.amount)}</span></button>`).join('')}
+        ? `<button type="button" class="tx income" data-in="${x.id}"><span class="badge em income">+</span><span class="mid"><div class="d">${esc(x.desc || 'Příjem')}</div><div class="c">Mimořádný příjem</div></span><span class="a">+${kcx(x.amount)}</span></button>`
+        : `<button type="button" class="tx" data-ex="${x.id}">${badge(cat(x.catId), 'em')}<span class="mid"><div class="d">${esc(x.desc)}</div><div class="c">${esc(cat(x.catId)?.name || 'Smazaná kategorie')}</div></span><span class="a">${kcx(x.amount)}</span></button>`).join('')}
     </div>`).join('');
   $$('#hi-body [data-ex]').forEach(b => b.onclick = () => openExpenseSheet(b.dataset.ex));
   $$('#hi-body [data-in]').forEach(b => b.onclick = () => openIncomeSheet(b.dataset.in));
@@ -444,24 +491,47 @@ function renderPlan() {
   const sorted = [...cats].sort((a, b) => TYPES.indexOf(a.type) - TYPES.indexOf(b.type));
   const sg = pendingSuggestion;
 
+  const a = S.account;
+  const acc = accountStatus();
+  const daysVal = a.endDate && todayISO() <= a.endDate ? dayDiff(todayISO(), a.endDate) + 1 : '';
   $('#plan-body').innerHTML = `
+    <div class="card">
+      <h2>Stav účtu</h2>
+      <p class="small muted" style="margin:0 0 6px">Zadej, kolik máš teď na účtu a jak dlouho to musí vydržet. Každý další zapsaný výdaj se odečte automaticky.</p>
+      <div class="plan-row" style="grid-template-columns:1fr 130px"><span class="nm">Aktuální stav účtu<div class="sub">${a.balance != null ? 'zadáno ' + fmtDay(a.setDate).toLowerCase() : 'nezadáno'}</div></span>
+        <input class="num" inputmode="decimal" id="acc-bal" value="${a.balance ?? ''}" placeholder="Kč"></div>
+      <div class="plan-row" style="grid-template-columns:1fr 130px"><span class="nm">Musí vystačit (dní)<div class="sub">${a.endDate ? 'do ' + fmtDate(a.endDate) + ' včetně' : 'např. do výplaty'}</div></span>
+        <input class="num" inputmode="numeric" id="acc-days" value="${daysVal}" placeholder="dní"></div>
+      <div class="plan-row" style="grid-template-columns:1fr 130px"><span class="nm">nebo do data</span>
+        <input class="num" type="date" id="acc-end" value="${a.endDate || ''}"></div>
+      <h2 style="margin-top:12px">Očekávané výdaje</h2>
+      ${S.expected.length ? S.expected.map(x => `<div class="plan-row" style="grid-template-columns:1fr auto auto">
+        <button type="button" class="nm" data-exp-edit="${x.id}">${esc(x.desc)}<div class="sub">${x.date ? fmtDate(x.date) + ' · ' : ''}${kc(x.amount)}</div></button>
+        <button type="button" class="chip" data-exp-paid="${x.id}">Zaplaceno</button>
+        <button type="button" class="icon-btn" style="font-size:20px" data-exp-del="${x.id}" aria-label="Odebrat">×</button></div>`).join('')
+        : '<p class="small muted" style="margin:0">Nájem, předplatné, dárek… cokoli, co tě ještě čeká, než přijdou další peníze.</p>'}
+      <div class="btn-row"><button type="button" class="btn ghost" id="exp-add">Přidat očekávaný výdaj</button></div>
+      ${acc ? `<div class="row" style="margin-top:12px"><span>Na účtu ${kc(acc.current)} − očekávané ${kc(acc.expected)}</span></div>
+        <div class="row"><b>Na den${acc.daysLeft ? ` (${acc.daysLeft} dní)` : ''}</b><b class="${acc.perDay < 0 ? 'bad' : 'good'}">${kc(acc.perDay)}</b></div>` : ''}
+    </div>
+
     <div class="card">
       <h2>Příjem v období ${esc(p.label)}</h2>
       <div class="plan-row" style="grid-template-columns:1fr 130px">
         <span class="nm">Příjem tento měsíc<div class="sub">${inc.manual ? 'nastaveno ručně' : 'podle pravidelného příjmu'}</div></span>
         <input class="num" inputmode="decimal" id="period-inc" value="${inc.base}">
       </div>
-      ${inc.manual ? `<button type="button" class="chip" id="period-inc-reset">↺ Vrátit na pravidelný (${kc(recurringIncome())})</button>` : ''}
+      ${inc.manual ? `<button type="button" class="chip" id="period-inc-reset">Vrátit na pravidelný (${kc(recurringIncome())})</button>` : ''}
       ${inc.extra ? `<div class="row small muted" style="padding-top:6px"><span>+ jednorázové příjmy v tomto období</span><span>${kc(inc.extra)}</span></div>` : ''}
       <div class="row" style="margin-top:10px"><b>K rozdělení</b><b>${kc(inc.total)}</b></div>
       <details style="margin-top:10px"><summary class="small muted">Pravidelný příjem (výchozí pro každý měsíc): ${kc(recurringIncome())}</summary>
       ${S.incomes.map(i => `<div class="plan-row" style="grid-template-columns:1fr 120px 34px">
         <input class="num" style="text-align:left" data-inc-name="${i.id}" value="${esc(i.name)}">
         <input class="num" inputmode="decimal" data-inc-amt="${i.id}" value="${i.amount}">
-        <button type="button" class="icon-btn" style="font-size:18px" data-inc-del="${i.id}" aria-label="Odebrat">✕</button></div>`).join('')}
-      <div class="btn-row"><button type="button" class="btn ghost" id="add-inc">＋ Pravidelný příjem</button></div>
+        <button type="button" class="icon-btn" style="font-size:18px" data-inc-del="${i.id}" aria-label="Odebrat">×</button></div>`).join('')}
+      <div class="btn-row"><button type="button" class="btn ghost" id="add-inc">Přidat pravidelný příjem</button></div>
       </details>
-      <div class="btn-row"><button type="button" class="btn ghost" id="add-extra">＋ Jednorázový příjem</button></div>
+      <div class="btn-row"><button type="button" class="btn ghost" id="add-extra">Přidat jednorázový příjem</button></div>
     </div>
 
     <div class="card">
@@ -473,19 +543,19 @@ function renderPlan() {
       <p class="small muted" style="margin:8px 0 0">${mode === 'auto'
         ? `Na začátku každého období se plán sám přepočítá podle průměru tvých výdajů za poslední ${S.settings.autoMonths} měsíce. Fixní položky zůstanou, spoření dostane zbytek. Částky můžeš i tak upravit ručně níže.`
         : 'Částky nastavuješ sám/sama. Návrh z historie si můžeš kdykoli nechat spočítat tlačítkem.'}</p>
-      <div class="btn-row"><button type="button" class="btn" id="suggest">✨ Navrhnout z historie</button></div>
+      <div class="btn-row"><button type="button" class="btn" id="suggest">Navrhnout z historie</button></div>
       ${sg ? suggestionTable(sg) : ''}
     </div>
 
     <div class="card">
       <div class="row"><h2>Kategorie</h2><span class="small ${rest < 0 ? 'bad' : 'muted'}">${rest >= 0 ? 'nerozděleno ' : 'přes příjem o '}${kc(Math.abs(rest))}</span></div>
       ${sorted.map(c => `<div class="plan-row">
-        <button type="button" class="em" data-edit-cat="${c.id}">${esc(c.emoji)}</button>
+        <button type="button" class="em" data-edit-cat="${c.id}">${badge(c)}</button>
         <button type="button" class="nm" data-edit-cat="${c.id}">${esc(c.name)}<div class="sub">${esc(c.type)}${c.note ? ' · ' + esc(c.note) : ''}</div></button>
         <input class="num" inputmode="decimal" data-plan="${c.id}" value="${c.plan}">
       </div>`).join('')}
       <div class="btn-row">
-        <button type="button" class="btn ghost" id="add-cat">＋ Kategorie</button>
+        <button type="button" class="btn ghost" id="add-cat">Přidat kategorii</button>
         ${rest !== 0 && cats.some(c => c.type === 'Spoření') ? `<button type="button" class="btn ghost" id="rest-save">${rest > 0 ? 'Zbytek do spoření' : 'Srovnat spořením'}</button>` : ''}
       </div>
     </div>`;
@@ -493,6 +563,28 @@ function renderPlan() {
   $$('[data-inc-name]').forEach(i => i.onchange = () => { S.incomes.find(x => x.id === i.dataset.incName).name = i.value; save(); });
   $$('[data-inc-amt]').forEach(i => i.onchange = () => { S.incomes.find(x => x.id === i.dataset.incAmt).amount = parseFloat(i.value.replace(',', '.')) || 0; save(); renderPlan(); });
   $$('[data-inc-del]').forEach(b => b.onclick = () => { S.incomes = S.incomes.filter(x => x.id !== b.dataset.incDel); save(); renderPlan(); });
+  $('#acc-bal').onchange = e => {
+    const v = e.target.value.trim();
+    if (v === '') S.account.balance = null;
+    else Object.assign(S.account, { balance: parseFloat(v.replace(/\s/g, '').replace(',', '.')) || 0, setAt: Date.now(), setDate: todayISO() });
+    save(); renderPlan();
+  };
+  $('#acc-days').onchange = e => {
+    const n = parseInt(e.target.value);
+    if (n > 0) { const d = new Date(); d.setDate(d.getDate() + n - 1); S.account.endDate = iso(d); } else S.account.endDate = null;
+    save(); renderPlan();
+  };
+  $('#acc-end').onchange = e => { S.account.endDate = e.target.value || null; save(); renderPlan(); };
+  $('#exp-add').onclick = () => openExpectedSheet();
+  $$('[data-exp-edit]').forEach(b => b.onclick = () => openExpectedSheet(b.dataset.expEdit));
+  $$('[data-exp-del]').forEach(b => b.onclick = () => { S.expected = S.expected.filter(x => x.id !== b.dataset.expDel); save(); renderPlan(); });
+  $$('[data-exp-paid]').forEach(b => b.onclick = () => {
+    const x = S.expected.find(e => e.id === b.dataset.expPaid);
+    const c = cat(x.catId) || activeCats().find(c => c.type === 'Rezerva') || activeCats()[0];
+    const e = { id: uid(), amount: x.amount, catId: c.id, desc: x.desc, date: todayISO(), ts: Date.now(), fromExpected: true };
+    S.expenses.push(e); S.expected = S.expected.filter(y => y.id !== x.id); save(); renderPlan();
+    toast(`Zapsáno jako výdaj: ${esc(x.desc)} → ${esc(c.name)}`, { label: 'Zpět', fn: () => { S.expenses = S.expenses.filter(y => y.id !== e.id); S.expected.push(x); save(); render(); } });
+  });
   const incChanged = before => {
     const delta = periodIncome(p).total - before;
     const sv = activeCats().find(c => c.type === 'Spoření');
@@ -530,7 +622,7 @@ function suggestionTable(sg) {
   if (!sg.ok) return `<p class="small warn">${esc(sg.reason)}</p>`;
   return `<table class="suggest" style="margin-top:12px">
     <tr><th>Kategorie</th><th>Průměr</th><th>Teď</th><th>Návrh</th></tr>
-    ${sg.rows.map(r => `<tr><td>${esc(r.c.emoji)} ${esc(r.c.name)}</td><td class="muted">${r.c.type === 'Spoření' ? '–' : kc(r.avg)}</td><td>${kc(r.old)}</td>
+    ${sg.rows.map(r => `<tr><td>${esc(r.c.name)}</td><td class="muted">${r.c.type === 'Spoření' ? '–' : kc(r.avg)}</td><td>${kc(r.old)}</td>
       <td class="${r.next > r.old ? (r.c.type === 'Spoření' ? 'down' : 'up') : r.next < r.old ? (r.c.type === 'Spoření' ? 'up' : 'down') : ''}"><b>${kc(r.next)}</b></td></tr>`).join('')}
   </table>
   <p class="small muted">Spočítáno z ${sg.span} dní zápisů, přepočteno na délku období.${sg.fewData ? ' <span class="warn">Málo dat – návrh je jen orientační.</span>' : ''}${sg.overBy ? ` <span class="bad">Fixní položky přesahují příjem o ${kc(sg.overBy)}.</span>` : ''}</p>
@@ -550,7 +642,7 @@ function openSheet(html, onSubmit, onDelete) {
   const h = $('h3', f); if (h) { h.tabIndex = -1; h.focus(); }   // ať hned nevyskočí klávesnice
 }
 const catOptions = sel => S.categories.filter(c => !c.archived || c.id === sel)
-  .map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.emoji)} ${esc(c.name)}</option>`).join('');
+  .map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
 
 function openExpenseSheet(id) {
   const x = S.expenses.find(e => e.id === id);
@@ -570,6 +662,25 @@ function openExpenseSheet(id) {
   });
 }
 
+function openExpectedSheet(id) {
+  const x = id ? S.expected.find(e => e.id === id) : { desc: '', amount: '', date: '', catId: (activeCats().find(c => c.type === 'Rezerva') || activeCats()[0])?.id };
+  openSheet(`<h3>${id ? 'Upravit' : 'Přidat'} očekávaný výdaj</h3>
+    <p class="small muted" style="margin:0">Odečte se dopředu z volných peněz. Až ho zaplatíš, ťukni na „Zaplaceno“ a zapíše se jako výdaj.</p>
+    <label>Popis<input name="desc" value="${esc(x.desc)}" placeholder="např. Nájem" required></label>
+    <div class="two"><label>Částka (Kč)<input name="amount" inputmode="decimal" value="${x.amount}" required></label>
+    <label>Kdy (nepovinné)<input name="date" type="date" value="${x.date || ''}"></label></div>
+    <label>Kategorie, až se zaplatí<select name="cat">${catOptions(x.catId)}</select></label>`,
+  fd => {
+    const a = parseFloat(String(fd.get('amount')).replace(/\s/g, '').replace(',', '.'));
+    const desc = fd.get('desc').trim();
+    if (!(a > 0) || !desc) return false;
+    const v = { desc, amount: a, date: fd.get('date') || '', catId: fd.get('cat') };
+    if (id) Object.assign(x, v); else S.expected.push({ id: uid(), ...v });
+    save();
+  },
+  id ? () => { S.expected = S.expected.filter(e => e.id !== id); save(); } : null);
+}
+
 function openIncomeSheet(id) {
   const x = id ? S.extraIncomes.find(e => e.id === id) : { desc: '', amount: '', date: todayISO() };
   openSheet(`<h3>${id ? 'Upravit' : 'Přidat'} jednorázový příjem</h3>
@@ -581,24 +692,24 @@ function openIncomeSheet(id) {
     const a = parseFloat(String(fd.get('amount')).replace(',', '.'));
     if (!(a > 0)) return false;
     const v = { desc: fd.get('desc').trim() || 'Příjem', amount: a, date: fd.get('date') || todayISO() };
-    if (id) Object.assign(x, v); else S.extraIncomes.push({ id: uid(), ...v });
+    if (id) Object.assign(x, v); else S.extraIncomes.push({ id: uid(), ts: Date.now(), ...v });
     save();
   },
   id ? () => { S.extraIncomes = S.extraIncomes.filter(e => e.id !== id); save(); } : null);
 }
 
 function openCategorySheet(id) {
-  const c = id ? cat(id) : { name: '', emoji: '🏷️', type: 'Proměnlivé', plan: 0, note: '' };
+  const c = id ? cat(id) : { name: '', type: 'Proměnlivé', plan: 0, note: '' };
   const used = id && S.expenses.some(x => x.catId === id);
   openSheet(`<h3>${id ? 'Upravit kategorii' : 'Nová kategorie'}</h3>
-    <div class="two" style="grid-template-columns:70px 1fr"><label>Ikona<input name="emoji" value="${esc(c.emoji)}" maxlength="4" style="text-align:center;font-size:22px"></label>
-    <label>Název<input name="name" value="${esc(c.name)}" required></label></div>
+    <label>Název<input name="name" value="${esc(c.name)}" required></label>
+    <label>Barva<span class="swatches">${PALETTE.map(p => `<label class="sw" style="--c:${p}"><input type="radio" name="color" value="${p}" ${colorOf(c.id ? c : null) === p || c.color === p ? 'checked' : ''}><i></i></label>`).join('')}</span></label>
     <div class="two"><label>Typ<select name="type">${TYPES.map(t => `<option ${t === c.type ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
     <label>Plán (Kč / období)<input name="plan" inputmode="decimal" value="${c.plan}"></label></div>
     <p class="small muted" style="margin:0">${Object.entries(TYPE_HINT).map(([t, h]) => `<b>${t}</b> – ${h}`).join('<br>')}</p>
     <label>Poznámka<input name="note" value="${esc(c.note || '')}"></label>`,
   fd => {
-    const v = { name: fd.get('name').trim(), emoji: fd.get('emoji').trim() || '🏷️', type: fd.get('type'), plan: Math.max(0, parseFloat(String(fd.get('plan')).replace(',', '.')) || 0), note: fd.get('note').trim() };
+    const v = { name: fd.get('name').trim(), color: fd.get('color') || undefined, type: fd.get('type'), plan: Math.max(0, parseFloat(String(fd.get('plan')).replace(',', '.')) || 0), note: fd.get('note').trim() };
     if (!v.name) return false;
     if (id) Object.assign(c, v); else S.categories.push({ id: uid(), archived: false, ...v });
     save();
@@ -616,8 +727,8 @@ function openSettings() {
     <div class="two"><label>Období začíná dnem (výplata)<input name="startDay" type="number" min="1" max="28" value="${s.startDay}"></label>
     <label>Auto-plán z posledních (měsíců)<input name="autoMonths" type="number" min="1" max="12" value="${s.autoMonths}"></label></div>
     <p class="small muted" style="margin:0">Data jsou uložená jen v tomto telefonu. Občas si udělej zálohu.</p>
-    <div class="btn-row"><button type="button" class="btn ghost" id="exp-json">⬇︎ Záloha (JSON)</button><button type="button" class="btn ghost" id="exp-csv">⬇︎ CSV</button></div>
-    <label class="btn ghost" style="text-align:center;flex-direction:row;justify-content:center;color:var(--accent)">⬆︎ Načíst zálohu / import<input id="imp" type="file" accept="application/json,.json" class="visually-hidden"></label>
+    <div class="btn-row"><button type="button" class="btn ghost" id="exp-json">Záloha (JSON)</button><button type="button" class="btn ghost" id="exp-csv">Export CSV</button></div>
+    <label class="btn ghost" style="text-align:center;flex-direction:row;justify-content:center;color:var(--accent)">Načíst zálohu / import<input id="imp" type="file" accept="application/json,.json" class="visually-hidden"></label>
     ${S.categories.some(c => c.archived) ? `<details><summary class="small muted">Archivované kategorie</summary>${S.categories.filter(c => c.archived).map(c => `<div class="row small" style="padding:4px 0">${esc(c.emoji)} ${esc(c.name)}<button type="button" class="chip" data-unarch="${c.id}">Obnovit</button></div>`).join('')}</details>` : ''}
     <button type="button" class="btn danger" id="wipe">Smazat všechna data</button>`,
   fd => {
@@ -644,6 +755,9 @@ function openSettings() {
         const iids = new Set(S.extraIncomes.map(x => x.id));
         for (const x of data.extraIncomes) if (!iids.has(x.id)) S.extraIncomes.push(x);
         S.periodIncomes = { ...data.periodIncomes, ...S.periodIncomes };
+        const eids = new Set(S.expected.map(x => x.id));
+        for (const x of data.expected) if (!eids.has(x.id)) S.expected.push(x);
+        if (S.account.balance == null) S.account = data.account;
       } else S = data;
       save(); sheet().close(); toast(`Načteno: ${data.expenses.length} výdajů`); render();
     } catch { toast('Soubor se nepodařilo načíst'); }

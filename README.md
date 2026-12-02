@@ -1,4 +1,4 @@
-# 💰 Rozpočet
+# Rozpočet
 
 A small mobile web app (PWA) for planning a monthly budget around your income and logging expenses as quickly as possible.
 
@@ -6,6 +6,7 @@ A small mobile web app (PWA) for planning a monthly budget around your income an
 Things you log often (e.g. *Oběd 212 Kč*) show up as quick buttons. One tap saves them.
 
 ## Features
+- **Account balance** – enter how much you have, how many days it has to last, and your expected expenses (rent, gifts…). The app works out how much you can spend per day and how much you have left today. Mark an expected expense as *Zaplaceno* (paid) and it turns into a real expense.
 - **Přidat** – numeric keypad, categories sorted by how often you use them, today's remaining limit, Undo after saving
 - **Přehled** – how much is left, how much you can spend today, progress per category, and where you should be based on the day of the month
 - **Historie** – expenses by day, filter by category, edit or delete with a tap, one-off income

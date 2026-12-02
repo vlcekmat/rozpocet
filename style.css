@@ -205,3 +205,18 @@ input, select { font: inherit; color: inherit; }
 .sheet label { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
 .sheet input, .sheet select { border: 1px solid var(--line); border-radius: 10px; padding: 10px; background: var(--bg); width: 100%; }
 .sheet .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+/* ---------- badges (místo emoji) ---------- */
+.badge { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
+  background: color-mix(in srgb, var(--c) 18%, transparent); color: var(--c); font-weight: 700; font-size: 14px; flex: 0 0 auto; }
+@media (prefers-color-scheme: dark) { .badge { color: color-mix(in srgb, var(--c) 55%, white); } }
+.badge.sm { width: 22px; height: 22px; font-size: 12px; margin-right: 6px; vertical-align: -5px; }
+.badge.income { --c: var(--good); }
+.cat-btn .badge { width: 34px; height: 34px; font-size: 16px; margin-bottom: 2px; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c); margin-right: 6px; vertical-align: 1px; }
+.tabbar button svg { margin-bottom: 2px; }
+.keypad svg, .icon-btn svg { vertical-align: middle; }
+.swatches { display: flex; gap: 8px; flex-wrap: wrap; }
+.sw input { position: absolute; opacity: 0; }
+.sw i { display: block; width: 30px; height: 30px; border-radius: 50%; background: var(--c); border: 3px solid transparent; }
+.sw input:checked + i { border-color: var(--ink); }
