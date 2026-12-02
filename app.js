@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.30.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.31.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -510,6 +510,7 @@ function replanFromAccount(lock = null) {
   }
   save();
   const changed = old.filter(([id, v]) => cat(id).plan !== v).length;
+  if (changed) labelPlan(recordPlan('', S.categories.map(c => { const o = old.find(([id]) => id === c.id); return [c.id, o ? o[1] : c.plan, c.w ?? null]; })), 'Přepočet podle stavu účtu');
   return { old, changed, short };
 }
 
@@ -561,10 +562,30 @@ function setPlanManually(c, v) {
   captureWeights(); save();
   return r;
 }
+/* ---------- historie změn rozpočtu (Vrátit) ---------- */
+const HKEY = 'rozpocet.planUndo';
+let planHist = (() => { try { return JSON.parse(localStorage.getItem(HKEY)) || []; } catch { return []; } })();
+let histMuted = false;
+const saveHist = () => { planHist = planHist.slice(-30); try { localStorage.setItem(HKEY, JSON.stringify(planHist)); } catch {} };
+/* Zapamatuje stav PŘED změnou; popisek se doplní po změně. */
+function recordPlan(label = 'Změna rozpočtu', snap = null) {
+  if (histMuted) return null;
+  const e = { at: Date.now(), label, restTo: S.settings.restTo ?? null, cats: snap || S.categories.map(c => [c.id, c.plan, c.w ?? null]) };
+  planHist.push(e); saveHist(); return e;
+}
+function labelPlan(e, label) { if (e) { e.label = label; e.at = Date.now(); saveHist(); } }
+function undoPlan() {
+  const e = planHist.pop(); saveHist();
+  if (!e) return toast('Není co vrátit');
+  for (const [id, plan, w] of e.cats) { const c = cat(id); if (!c) continue; c.plan = plan; if (w == null) delete c.w; else c.w = w; }
+  if (e.restTo === null) delete S.settings.restTo; else S.settings.restTo = e.restTo;
+  save(); render(); toast('Vráceno: ' + e.label);
+}
+const hhmm = t => new Date(t).toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' });
 function replanToast(r) {
   if (!r || !r.changed) return;
   toast(r.short ? `Peníze nestačí ani na fixní a očekávané výdaje – chybí ${kc(r.short)}` : r.msg || 'Rozpočet rozdělen podle stavu účtu ve tvém poměru', {
-    label: 'Zpět', fn: () => { r.old.forEach(([id, v]) => { const c = cat(id); if (c) c.plan = v; }); if (r.weights) r.weights.forEach(([id, w]) => { const c = cat(id); if (c) { if (w == null) delete c.w; else c.w = w; } }); save(); render(); } });
+    label: 'Zpět', fn: undoPlan });
 }
 
 /* ---------- automatický plán z historie ---------- */
@@ -616,6 +637,7 @@ function suggestPlan() {
 }
 
 function applySuggestion(sg) {
+  labelPlan(recordPlan(), 'Plán podle historie');
   for (const r of sg.rows) r.c.plan = r.next;
   absorbRest(); captureWeights();
   S.settings.lastAutoPeriod = period(0).key;
@@ -640,6 +662,8 @@ let histFilter = null;
 const entry = { amount: '', date: null, src: 'main' };
 
 function show(v) {
+  flushSliders();
+  if (document.activeElement?.matches?.('input, select, textarea')) document.activeElement.blur();   // uloží rozepsanou částku
   view = v;
   $$('.view').forEach(el => el.classList.toggle('active', el.id === 'view-' + v));
   $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
@@ -872,9 +896,21 @@ function slider(attrs, value, max, min = 0, step = slStep(max)) {
 }
 function slFill(el) { el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min || 1)) * 100 + '%'); }
 /* oninput = živý náhled, onchange (puštění jezdce) = uložit */
+/* Posuvník: ukládá se při puštění, při přerušeném tahu (iOS ho občas zruší ve prospěch posouvání),
+   chvíli po posledním pohybu i před přepnutím obrazovky – rozpracovaná změna se nikdy neztratí. */
+const pendingSliders = new Set();
+function flushSliders() { for (const f of [...pendingSliders]) f(); }
 function bindSlider(el, onInput, onCommit) {
-  el.addEventListener('input', () => { slFill(el); onInput(+el.value); });
-  el.addEventListener('change', () => onCommit(+el.value));
+  let dirty = false, down = false, timer = null;
+  const commit = () => { clearTimeout(timer); pendingSliders.delete(commit); if (!dirty) return; dirty = false; onCommit(+el.value); };
+  el.addEventListener('input', () => {
+    slFill(el); onInput(+el.value); dirty = true; pendingSliders.add(commit);
+    clearTimeout(timer); timer = setTimeout(() => { if (!down) commit(); }, 700);
+  });
+  el.addEventListener('pointerdown', () => { down = true; });
+  el.addEventListener('touchstart', () => { down = true; }, { passive: true });
+  for (const ev of ['change', 'pointerup', 'pointercancel', 'touchend', 'touchcancel', 'blur'])
+    el.addEventListener(ev, () => { down = false; commit(); }, ev.startsWith('touch') ? { passive: true } : undefined);
 }
 const fmtNum = n => String(Math.round(n * 100) / 100).replace('.', ',');
 
@@ -1108,18 +1144,13 @@ function renderPlan() {
 
     <div class="card">
       <div class="row"><h2>Rozpočet kategorií</h2><div class="seg seg-mini"><button type="button" data-unit="kc" class="${PCT ? '' : 'on'}">Kč</button><button type="button" data-unit="pct" class="${PCT ? 'on' : ''}">%</button></div></div>
+      <div class="save-line"><span>${planHist.length ? `Uloženo ${hhmm(planHist.at(-1).at)} · ${esc(planHist.at(-1).label)}` : 'Každá změna se ukládá hned'}</span>${planHist.length ? `<button type="button" class="chip" id="plan-undo">Vrátit</button>` : ''}</div>
       <div class="row small" style="padding:0 0 4px"><span class="muted">${PCT ? `100 % = ${kc(pctBase)}${accMode ? ' na období podle stavu účtu' : ' příjmu'}` : ''}</span><span id="rest-lbl" class="${rest < 0 && !accMode ? 'bad' : 'muted'}">${accMode ? (PCT ? '' : 'rozděleno podle stavu účtu') : restTxt(rest)}</span></div>
       <div class="donut-wrap" id="donut"></div>
       <div class="plan-row rest-to" style="grid-template-columns:1fr 150px">
         <span class="nm">Co zbyde, jde do<div class="sub">${accMode ? 'se stavem účtu se dělí vše v tvém poměru' : 'dopočítá se samo při každé změně'}</div></span>
         <select class="num" id="rest-to"><option value="none" ${!restTarget() ? 'selected' : ''}>nikam</option>${cats.filter(c => c.type !== 'Fixní').map(c => `<option value="${c.id}" ${restTarget()?.id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
       </div>
-      ${cats.some(c => spreadOf(c) === 'day') ? `<div class="per-day">
-        <div class="row"><span>Na běžné útraty<span class="sub">${(() => { const ac = accountStatus(); return ac && !ac.ended ? `do ${fmtDate(ac.endDate)}, ${daysTxt(ac.daysLeft)}` : hz ? `zbývá ${daysTxt(hz)}` : ''; })()}</span></span>
-          <span class="num-unit pd-in"><input class="num" id="pd-target" inputmode="numeric" value="${Math.round(pdTotal({}))}" aria-label="Cílový denní rozpočet"><i>Kč/den</i></span></div>
-        ${slider('id="pd-sl" aria-label="Cílový denní rozpočet"', Math.round(pdTotal({})), Math.max(50, Math.ceil(pdMax() / 50) * 50), 0, 5)}
-        <p class="small muted" style="margin:0">Nastav, kolik chceš denně utrácet. Kategorie s denním přídělem se upraví ve svém poměru, rozdíl jde ${restTarget() ? `z / do kategorie ${esc(restTarget().name)}` : 'z nerozdělených peněz'}.</p>
-      </div>` : ''}
       <p class="small muted" style="margin:6px 0 2px">Posuň jezdcem, nebo ťukni na částku a napiš ji přesně. Ťuknutím na název kategorii upravíš.</p>
       ${sorted.map(c => `<div class="sl-row">
         <div class="sl-head cat-head">
@@ -1276,7 +1307,8 @@ function renderPlan() {
     if (cap != null && want > cap) { manualPlan(c, cap); toast(capMsg(c) + ` Nastaveno maximum ${kc(cap)}.`); return; }
     manualPlan(c, want);
   });
-  $('#rest-to').onchange = e => { S.settings.restTo = e.target.value; absorbRest(); captureWeights(); save(); renderPlan(); };
+  $('#plan-undo')?.addEventListener('click', undoPlan);
+  $('#rest-to').onchange = e => { const h = recordPlan(); S.settings.restTo = e.target.value; labelPlan(h, 'Zbytek jde do: ' + (restTarget()?.name || 'nikam')); absorbRest(); captureWeights(); save(); renderPlan(); };
   const tgt = restTarget();
   if (tgt && !accMode) { const sl = $(`[data-plan-sl="${tgt.id}"]`); if (sl) sl.disabled = true; }
   if ($('#pd-sl')) {
@@ -1368,7 +1400,10 @@ const daysTxt = n => `${n} ${n === 1 ? 'den' : n < 5 ? 'dny' : 'dní'}`;
 /* ruční změna částky z obrazovky Plán – se stavem účtu se ostatní dorovnají a jde to vrátit */
 function manualPlan(c, v) {
   const before = activeCats().map(x => [x.id, x.plan]), wBefore = activeCats().map(x => [x.id, x.w]);
-  const r = setPlanManually(c, v);
+  const h = recordPlan(); histMuted = true;
+  let r; try { r = setPlanManually(c, v); } finally { histMuted = false; }
+  if (before.every(([id, p]) => cat(id).plan === p)) { planHist.pop(); saveHist(); }
+  else labelPlan(h, `${c.name} ${kc(c.plan)}`);
   renderPlan();
   if (r && r.changed) { r.old = before; r.weights = wBefore; r.msg = r.via ? `${esc(c.name)} ${kc(c.plan)} · ${esc(r.via.name)} ${kc(r.via.plan)}` : `${esc(c.name)} ${kc(c.plan)}, ostatní kategorie dorovnány ve tvém poměru`; replanToast(r); }
 }
@@ -1734,7 +1769,7 @@ function openCategorySheet(id) {
     const { plan, ...rest } = v;
     let obj = c;
     if (id) Object.assign(c, rest); else { obj = { id: uid(), archived: false, ...rest, plan: 0 }; S.categories.push(obj); }
-    if (plan !== planBefore) setPlanManually(obj, plan); else { absorbRest(); captureWeights(); }
+    if (plan !== planBefore) { const h = recordPlan(); histMuted = true; try { setPlanManually(obj, plan); } finally { histMuted = false; } labelPlan(h, `${obj.name} ${kc(obj.plan)}`); } else { absorbRest(); captureWeights(); }
     save();
     if (!id) toast(`Kategorie ${esc(v.name)} přidána – najdeš ji i na obrazovce Přidat`);
   },
@@ -2074,7 +2109,7 @@ document.addEventListener('keydown', e => {
 });
 // při návratu do aplikace (z pozadí) obnov data – mohl se změnit den
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { if (syncOn()) syncNow(); return; }                 // odchod z aplikace → hned zálohuj
+  if (document.hidden) { flushSliders(); if (syncOn()) syncNow(); return; }                 // odchod z aplikace → hned zálohuj
   S = load(); resetSeen(); autoRollover(); absorbRest();
 { const a = S.account, k = period(0).key;   // po výplatě jednou přepočítat rozpočet z nového stavu účtu
   if (a.balance != null && a.setDate && k > a.setDate && a.replannedFor !== k) { a.replannedFor = k; replanFromAccount(); } } render(); fetchRates().then(() => view === 'add' && updateConv());
