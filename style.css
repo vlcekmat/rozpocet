@@ -460,16 +460,31 @@ input:not([type=range]):not([type=radio]):not([type=checkbox]), select, textarea
 
 .min-note { color: var(--muted); }
 
-/* ---------- iOS 26: lišta až k dolnímu okraji (stránka vysoká 100lvh, lišta v toku, ne fixed) ---------- */
-html.ios-lvh, html.ios-lvh body { height: 100lvh; }
-html.ios-lvh body { display: flex; flex-direction: column; }
-html.ios-lvh #app { position: relative; top: auto; bottom: auto; left: auto; right: auto; flex: 1 1 auto; min-height: 0; }
-html.ios-lvh .tabbar { position: relative; bottom: auto; flex: none;
-  height: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
-  background: var(--bg); border-top: 1px solid var(--line); }
-html.ios-lvh .toast { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 12px - var(--lvh-extra, 0px)); }
 
 .save-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--muted); margin: -4px 0 8px; min-height: 30px; }
 .save-line span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .save-line .chip { flex: none; padding: 4px 12px; font-size: 13px; }
 .save-line { margin: 2px 0 6px; padding: 6px 10px; border-radius: 10px; background: var(--bg); }
+
+/* ================= plovoucí spodní lišta (kapsle) =================
+   Lišta se nelepí k okraji, ale plave nad spodní částí obrazovky. Na iPhonu, kde pod stránkou zůstává
+   pruh, do kterého se nedá kreslit, to vypadá jako záměrný okraj – ne jako chyba. */
+html { --bar-h: 62px; --bar-gap: max(10px, calc(env(safe-area-inset-bottom) - 8px)); }
+html.ios-gap { --bar-gap: 6px; }
+html .tabbar, html.ios-gap .tabbar {
+  left: max(12px, calc(50% - 250px)); right: max(12px, calc(50% - 250px));
+  bottom: var(--bar-gap); height: var(--bar-h); padding: 5px; box-sizing: border-box;
+  border-radius: calc(var(--bar-h) / 2); border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--card) 88%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4);
+  box-shadow: 0 10px 30px rgba(0,0,0,.28), 0 2px 6px rgba(0,0,0,.12);
+}
+html .tabbar::after, html.ios-gap .tabbar::after { display: none; }
+html .tabbar button { border-radius: calc((var(--bar-h) - 10px) / 2); font-size: 10.5px; gap: 2px; transition: background .15s, color .15s; }
+html .tabbar button.active { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+/* obsah jede pod lištou a plynule mizí do pozadí */
+html #app, html.ios-gap #app { bottom: 0; padding-bottom: calc(var(--bar-h) + var(--bar-gap) + 24px); }
+body::after { content: ""; position: fixed; left: 0; right: 0; bottom: 0; z-index: 9; pointer-events: none;
+  height: calc(var(--bar-h) + var(--bar-gap) + 44px);
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--bg) 0%, transparent), color-mix(in srgb, var(--bg) 85%, transparent) 45%, var(--bg) 75%); }
+html .toast, html.ios-gap .toast { bottom: calc(var(--bar-h) + var(--bar-gap) + 14px); }
