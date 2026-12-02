@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.10.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.11.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -47,7 +47,7 @@ const kc = n => Math.round(n).toLocaleString('cs-CZ') + ' Kč';
 const kcx = n => n.toLocaleString('cs-CZ', { maximumFractionDigits: 2 }) + ' Kč';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const dayTxt = (dl, pre = 'dnes') => dl < 0 ? `<span class="bad">${pre} přes o ${kc(-dl)}</span>` : `${pre} ${dl === null ? '' : kc(dl)}`;
-const PALETTE = ['#0f766e', '#b45309', '#7c3aed', '#be185d', '#1d4ed8', '#15803d', '#a16207', '#475569', '#c2410c', '#0e7490'];
+const PALETTE = ['#0d9488', '#b45309', '#7c3aed', '#be185d', '#1d4ed8', '#15803d', '#a16207', '#475569', '#c2410c', '#0e7490'];
 const colorOf = c => { if (!c) return '#888'; if (c.color) return c.color; let h = 0; for (const ch of c.id + c.name) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; };
 const badge = (c, cls = '') => `<span class="badge ${cls}" style="--c:${colorOf(c)}">${esc((c?.name || '?').trim().charAt(0).toUpperCase())}</span>`;
 const round50 = n => Math.max(0, Math.ceil(n / 50) * 50);
@@ -161,7 +161,15 @@ function migrate(s) {
   s.periodIncomes ||= {};
   s.account ||= { balance: null, setAt: 0, setDate: null, endDate: null };  // stav účtu
   s.expected ||= [];
-  s.recurring ||= [];   // předplatné a pravidelné platby: { id, name, amount, orig?, every, day, next, catId }
+  s.recurring ||= [];
+  // každá kategorie má vlastní barvu (dřív se počítala z názvu a mohla se opakovat → koláč nešel číst)
+  { const used = new Set();
+    for (const c of s.categories) { if (c.color === '#0f766e') c.color = '#0d9488'; if (c.color && !c.archived) used.add(c.color); }
+    for (const c of s.categories.filter(c => !c.color && !c.archived)) {
+      const h = colorOf(c);
+      c.color = !used.has(h) ? h : PALETTE.find(col => !used.has(col)) || h;
+      used.add(c.color);
+    } }   // předplatné a pravidelné platby: { id, name, amount, orig?, every, day, next, catId }
   s.cash ||= { balance: null, setAt: 0, setDate: null };      // hotovost
   s.savings ||= { balance: null, setAt: 0, setDate: null };   // spořicí účet
   s.transfers ||= [];      // přesuny mezi účty: { id, from, to, amount, date, ts }
@@ -964,7 +972,7 @@ function renderPlan() {
 
     <div class="card">
       <div class="row"><h2>Rozpočet kategorií</h2><span id="rest-lbl" class="small ${rest < 0 ? 'bad' : 'muted'}">${restTxt(rest)}</span></div>
-      <div class="alloc" id="alloc">${sorted.map(c => `<i data-seg="${c.id}" style="flex-grow:${c.plan};background:${colorOf(c)}"></i>`).join('')}<i class="rest" style="flex-grow:${Math.max(0, rest)}"></i></div>
+      <div class="donut-wrap" id="donut"></div>
       <p class="small muted" style="margin:6px 0 2px">Posuň jezdcem, nebo ťukni na částku a napiš ji přesně. Ťuknutím na název kategorii upravíš.</p>
       ${sorted.map(c => `<div class="sl-row">
         <div class="sl-head cat-head">
@@ -1054,14 +1062,34 @@ function renderPlan() {
   $('#sg-apply')?.addEventListener('click', () => { applySuggestion(pendingSuggestion); pendingSuggestion = null; toast('Plán upraven podle historie'); renderPlan(); });
   $('#sg-cancel')?.addEventListener('click', () => { pendingSuggestion = null; renderPlan(); });
   $$('[data-plan]').forEach(i => i.onchange = async () => { const m = await moneyToCZK(i.value); if (!m) return renderPlan(); const c = cat(i.dataset.plan); manualPlan(c, m.czk); });
+  // koláč rozdělení příjmu – během posouvání se překresluje živě
+  const live = {}; let picked = null;
+  const drawDonut = () => {
+    const items = sorted.map(c => ({ c, v: live[c.id] ?? c.plan })).filter(x => x.v > 0);
+    const sum = items.reduce((a, x) => a + x.v, 0), restV = Math.max(0, inc.total - sum);
+    const total = Math.max(sum + restV, 1);
+    const R = 15.9155, segs = [...items.map(x => ({ id: x.c.id, v: x.v, col: colorOf(x.c) })), ...(restV ? [{ id: 'rest', v: restV, col: 'var(--line)' }] : [])];
+    let off = 0;
+    const gap = segs.length > 1 ? 0.6 : 0;
+    const arcs = segs.map(sg => { const pct = sg.v / total * 100; const a = `<circle class="arc ${picked === sg.id ? 'on' : ''}" data-arc="${sg.id}" cx="21" cy="21" r="${R}" fill="none" stroke="${sg.col}" stroke-width="${picked === sg.id ? 7 : 5.5}" pathLength="100" stroke-dasharray="${Math.max(0.01, pct - gap)} ${100 - Math.max(0.01, pct - gap)}" stroke-dashoffset="${25 - off}"/>`; off += pct; return a; }).join('');
+    const pk = picked && picked !== 'rest' ? items.find(x => x.c.id === picked) : null;
+    const over = sum - inc.total;
+    const center = pk ? `<b>${Math.round(pk.v / total * 100)} %</b><span>${esc(pk.c.name)}</span><span>${kc(pk.v)}</span>`
+      : picked === 'rest' ? `<b>${Math.round(restV / total * 100)} %</b><span>nerozděleno</span><span>${kc(restV)}</span>`
+      : over > 0 ? `<b class="bad">+${kc(over)}</b><span>přes příjem</span>` : `<b>${kc(sum)}</b><span>z ${kc(inc.total)}</span>`;
+    $('#donut').innerHTML = `<div class="donut"><svg viewBox="0 0 42 42" role="img" aria-label="Rozdělení příjmu mezi kategorie">${arcs}</svg><div class="donut-c">${center}</div></div>
+      <ul class="donut-legend">${items.map(x => `<li data-arc="${x.c.id}" class="${picked === x.c.id ? 'on' : ''}"><i style="background:${colorOf(x.c)}"></i><span>${esc(x.c.name)}</span><b>${Math.round(x.v / total * 100)} %</b></li>`).join('')}
+      ${restV ? `<li data-arc="rest" class="${picked === 'rest' ? 'on' : ''}"><i class="rest"></i><span>Nerozděleno</span><b>${Math.round(restV / total * 100)} %</b></li>` : ''}</ul>`;
+    $$('#donut [data-arc]').forEach(el => el.onclick = () => { picked = picked === el.dataset.arc ? null : el.dataset.arc; drawDonut(); });
+  };
+  drawDonut();
   $$('[data-plan-sl]').forEach(el => {
     el.style.setProperty('--c', el.dataset.c);
-    const c = cat(el.dataset.planSl), field = $(`[data-plan="${c.id}"]`), seg = $(`[data-seg="${c.id}"]`);
+    const c = cat(el.dataset.planSl), field = $(`[data-plan="${c.id}"]`);
     bindSlider(el, v => {
-      field.value = v; seg.style.flexGrow = v;
+      field.value = v; live[c.id] = v; drawDonut();
       const r = inc.total - (planned - c.plan + v);
       const lbl = $('#rest-lbl'); lbl.textContent = restTxt(r); lbl.className = 'small ' + (r < 0 ? 'bad' : 'muted');
-      $('#alloc .rest').style.flexGrow = Math.max(0, r);
     }, v => manualPlan(c, v));
   });
   $$('[data-edit-cat]').forEach(b => b.onclick = () => openCategorySheet(b.dataset.editCat));
