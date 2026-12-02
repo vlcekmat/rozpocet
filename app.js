@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.27.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.28.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
@@ -19,8 +19,21 @@ function detectBottomGap() {
   const portrait = matchMedia('(orientation: portrait)').matches;
   const screenH = portrait ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
   const gap = navigator.standalone === true && safeTop > 0 && screenH - innerHeight > 30;
-  document.documentElement.classList.toggle('ios-gap', gap || /[?&]gap=1/.test(location.search));
+  const root = document.documentElement;
+  root.classList.toggle('ios-gap', gap || /[?&]gap=1/.test(location.search));
+  // iOS 26 (chyba WebKitu 301108): pevně umístěné prvky končí nad spodním pruhem, ale výška 100lvh
+  // sahá až k fyzickému okraji. Lištu proto umístíme v toku stránky vysoké 100lvh – sjede až dolů.
+  const lp = document.createElement('div');
+  lp.style.cssText = 'position:absolute;top:0;left:0;width:1px;height:100lvh;visibility:hidden;pointer-events:none';
+  document.body.appendChild(lp);
+  const lvh = lp.offsetHeight; lp.remove();
+  const extra = Math.max(0, lvh - innerHeight);
+  const low = (gap && extra > 20 && localStorage.getItem('rozpocet.barLow') !== '0') || /[?&]gap=lvh/.test(location.search);
+  root.classList.toggle('ios-lvh', low);
+  root.style.setProperty('--lvh-extra', extra + 'px');
+  root.dataset.gapInfo = `standalone=${navigator.standalone === true} safeTop=${safeTop} screen=${screenH} inner=${innerHeight} lvh=${lvh}`;
 }
+const barLowPossible = () => document.documentElement.classList.contains('ios-gap');
 detectBottomGap();
 addEventListener('resize', detectBottomGap);
 addEventListener('orientationchange', () => setTimeout(detectBottomGap, 300));
@@ -1742,6 +1755,7 @@ function openSettings() {
     <label class="btn ghost" style="text-align:center;flex-direction:row;justify-content:center;color:var(--accent)">Načíst zálohu / import<input id="imp" type="file" accept="application/json,.json" class="visually-hidden"></label>
     ${S.categories.some(c => c.archived) ? `<details><summary class="small muted">Archivované kategorie</summary>${S.categories.filter(c => c.archived).map(c => `<div class="row small" style="padding:4px 0">${esc(c.name)}<button type="button" class="chip" data-unarch="${c.id}">Obnovit</button></div>`).join('')}</details>` : ''}
     <button type="button" class="btn danger" id="wipe">Smazat všechna data</button>
+    ${barLowPossible() ? `<label class="check-row"><input type="checkbox" id="bar-low" ${localStorage.getItem('rozpocet.barLow') !== '0' ? 'checked' : ''}><span>Spodní lišta až u dolního okraje<span class="small muted" style="display:block">Když je na tvém iPhonu lišta useknutá nebo se chová divně, vypni to.</span></span></label>` : ''}
     <button type="button" class="btn ghost" data-hard-reload>Obnovit aplikaci (načíst nejnovější verzi)</button>
     <p class="version" style="margin:4px 0 0">Verze ${APP_VERSION}${RATES ? ` · kurzy ze dne ${fmtDate(RATES.date)}` : ''}</p>`,
   fd => {
@@ -1994,6 +2008,11 @@ async function hardReload() {
   try { for (const k of await caches.keys()) await caches.delete(k); } catch {}
   location.replace(location.pathname + '?r=' + Date.now());
 }
+document.addEventListener('change', e => {
+  if (e.target.id !== 'bar-low') return;
+  localStorage.setItem('rozpocet.barLow', e.target.checked ? '1' : '0'); detectBottomGap();
+  toast(document.documentElement.classList.contains('ios-lvh') ? 'Lišta je u dolního okraje' : e.target.checked ? 'Tady to nejde – iPhone nehlásí víc místa' : 'Lišta je na původním místě');
+});
 function bindHardReload() { $$('[data-hard-reload]').forEach(b => b.onclick = hardReload); }
 
 /* ---------- wiring ---------- */

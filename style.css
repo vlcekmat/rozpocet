@@ -459,3 +459,12 @@ input:not([type=range]):not([type=radio]):not([type=checkbox]), select, textarea
 .src-seg button.on { background: var(--accent); color: var(--accent-ink); }
 
 .min-note { color: var(--muted); }
+
+/* ---------- iOS 26: lišta až k dolnímu okraji (stránka vysoká 100lvh, lišta v toku, ne fixed) ---------- */
+html.ios-lvh, html.ios-lvh body { height: 100lvh; }
+html.ios-lvh body { display: flex; flex-direction: column; }
+html.ios-lvh #app { position: relative; top: auto; bottom: auto; left: auto; right: auto; flex: 1 1 auto; min-height: 0; }
+html.ios-lvh .tabbar { position: relative; bottom: auto; flex: none;
+  height: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
+  background: var(--bg); border-top: 1px solid var(--line); }
+html.ios-lvh .toast { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 12px - var(--lvh-extra, 0px)); }
