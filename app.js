@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.35.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.36.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* Stavový řádek je ve stylu „default“ (ne black-translucent): iOS 26 jinak v aplikaci na ploše
@@ -664,14 +664,6 @@ function toast(msg, action) {
 }
 
 /* ---------- ADD ---------- */
-function usageRank() {
-  // pořadí kategorií podle toho, jak často je za posledních 60 dní používáš
-  const since = iso(new Date(Date.now() - 60 * DAY_MS));
-  const n = {};
-  for (const x of S.expenses) if (x.date >= since) n[x.catId] = (n[x.catId] || 0) + 1;
-  return n;
-}
-
 function quickPresets() {
   // časté kombinace popis + kategorie za posledních 90 dní → jedno ťuknutí
   const since = iso(new Date(Date.now() - 90 * DAY_MS));
@@ -760,12 +752,8 @@ function renderAdd() {
     const m = entryMoney(); if (m) addExpense(m, x.catId, x.desc);
   });
 
-  // kategorie
-  const rank = usageRank();
-  const cats = activeCats().filter(c => c.type !== 'Spoření' || rank[c.id])
-    .sort((a, b) => (rank[b.id] || 0) - (rank[a.id] || 0) || S.categories.indexOf(a) - S.categories.indexOf(b));
-  const savings = activeCats().filter(c => c.type === 'Spoření' && !rank[c.id]);
-  $('#cat-grid').innerHTML = [...cats, ...savings].map(c => {
+  // kategorie – pevně v pořadí jako v plánu (dlaždice neskáčou podle četnosti použití)
+  $('#cat-grid').innerHTML = activeCats().map(c => {
     const spent = st.byCat[c.id] || 0;
     const left = c.plan - spent - (st.expByCat[c.id] || 0);
     const pct = c.plan ? Math.min(100, spent / c.plan * 100) : 0;
