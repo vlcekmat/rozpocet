@@ -274,18 +274,7 @@ input[type="date"] { min-width: 0; max-width: 100%; -webkit-appearance: none; ap
 input[type="date"]::-webkit-date-and-time-value { text-align: right; }
 .sheet input[type="date"]::-webkit-date-and-time-value { text-align: left; }
 
-/* ---------- iPhone s pruhem dole, do kterého stránka nesmí kreslit ----------
-   iOS ten pruh vybarví barvou pozadí stránky. Panel má proto stejnou barvu jako pozadí,
-   takže panel a pruh splynou v jednu plochu bez hrany (jako volné místo pro gesto domů). */
 html { background: var(--bg); }
-.ios-gap .tabbar {
-  height: var(--tabbar-h); padding-bottom: 0;
-  background: var(--bg); backdrop-filter: none;
-  border-top: 1px solid var(--line);
-}
-.ios-gap .tabbar::after { background: var(--bg); }
-.ios-gap #app { bottom: var(--tabbar-h); }
-.ios-gap .toast { bottom: calc(var(--tabbar-h) + 12px); }
 
 /* plný pruh pod stavovým řádkem – obsah pod ním čistě mizí, nic neprosvítá */
 .status-shade { position: fixed; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: var(--bg); z-index: 15; pointer-events: none; }
@@ -469,9 +458,9 @@ input:not([type=range]):not([type=radio]):not([type=checkbox]), select, textarea
 /* ================= plovoucí spodní lišta (kapsle) =================
    Lišta se nelepí k okraji, ale plave nad spodní částí obrazovky. Na iPhonu, kde pod stránkou zůstává
    pruh, do kterého se nedá kreslit, to vypadá jako záměrný okraj – ne jako chyba. */
-html { --bar-h: 62px; --bar-gap: max(10px, calc(env(safe-area-inset-bottom) - 8px)); }
-html.ios-gap { --bar-gap: 6px; }
-html .tabbar, html.ios-gap .tabbar {
+/* nad indikátorem „domů“ jen tolik místa, aby se ho lišta nedotýkala */
+html { --bar-h: 62px; --bar-gap: max(8px, calc(env(safe-area-inset-bottom) - 18px)); }
+html .tabbar {
   left: max(12px, calc(50% - 250px)); right: max(12px, calc(50% - 250px));
   bottom: var(--bar-gap); height: var(--bar-h); padding: 5px; box-sizing: border-box;
   border-radius: calc(var(--bar-h) / 2); border: 1px solid var(--line);
@@ -479,12 +468,12 @@ html .tabbar, html.ios-gap .tabbar {
   -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4);
   box-shadow: 0 10px 30px rgba(0,0,0,.28), 0 2px 6px rgba(0,0,0,.12);
 }
-html .tabbar::after, html.ios-gap .tabbar::after { display: none; }
+html .tabbar::after { display: none; }
 html .tabbar button { border-radius: calc((var(--bar-h) - 10px) / 2); font-size: 10.5px; gap: 2px; transition: background .15s, color .15s; }
 html .tabbar button.active { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 /* obsah jede pod lištou a plynule mizí do pozadí */
-html #app, html.ios-gap #app { bottom: 0; padding-bottom: calc(var(--bar-h) + var(--bar-gap) + 24px); }
+html #app { bottom: 0; padding-bottom: calc(var(--bar-h) + var(--bar-gap) + 24px); }
 body::after { content: ""; position: fixed; left: 0; right: 0; bottom: 0; z-index: 9; pointer-events: none;
   height: calc(var(--bar-h) + var(--bar-gap) + 44px);
   background: linear-gradient(to bottom, color-mix(in srgb, var(--bg) 0%, transparent), color-mix(in srgb, var(--bg) 85%, transparent) 45%, var(--bg) 75%); }
-html .toast, html.ios-gap .toast { bottom: calc(var(--bar-h) + var(--bar-gap) + 14px); }
+html .toast { bottom: calc(var(--bar-h) + var(--bar-gap) + 14px); }

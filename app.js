@@ -5,27 +5,12 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.32.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.33.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
-/* iPhone (aplikace na ploše s průhledným stavovým řádkem) někdy zkrátí plochu aplikace a pod ní
-   nechá černý pruh, do kterého stránka nesmí kreslit. Poznáme to a spodní panel uděláme černý,
-   aby s pruhem splynul v jeden souvislý dok. */
-function detectBottomGap() {
-  const probe = document.createElement('div');
-  probe.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:env(safe-area-inset-top);visibility:hidden;pointer-events:none';
-  document.body.appendChild(probe);
-  const safeTop = probe.offsetHeight; probe.remove();
-  const portrait = matchMedia('(orientation: portrait)').matches;
-  const screenH = portrait ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
-  const gap = navigator.standalone === true && safeTop > 0 && screenH - innerHeight > 30;
-  const root = document.documentElement;
-  root.classList.toggle('ios-gap', gap || /[?&]gap=1/.test(location.search));
-  root.dataset.gapInfo = `standalone=${navigator.standalone === true} safeTop=${safeTop} screen=${screenH} inner=${innerHeight}`;
-}
-detectBottomGap();
-addEventListener('resize', detectBottomGap);
-addEventListener('orientationchange', () => setTimeout(detectBottomGap, 300));
+/* Stavový řádek je ve stylu „default“ (ne black-translucent): iOS 26 jinak v aplikaci na ploše
+   zkrátí stránku a pod ní nechá pruh, do kterého se nedá kreslit (WebKit 301108). Takhle stránka
+   sahá až k fyzickému spodnímu okraji a lišta může sedět níž. */
 
 const TYPES = ['Proměnlivé', 'Fixní', 'Zábava', 'Rezerva', 'Spoření'];
 const TYPE_HINT = {
