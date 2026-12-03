@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.33.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.35.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* Stavový řádek je ve stylu „default“ (ne black-translucent): iOS 26 jinak v aplikaci na ploše
@@ -318,7 +318,7 @@ const recurringIncome = () => S.incomes.reduce((a, i) => a + (+i.amount || 0), 0
 function periodIncome(p) {
   const manual = S.periodIncomes?.[p.key];
   const base = manual ?? recurringIncome();
-  const extra = S.extraIncomes.filter(i => inPeriod(p, i.date)).reduce((a, i) => a + i.amount, 0);
+  const extra = S.extraIncomes.filter(i => inPeriod(p, i.date) && i.src !== 'fx').reduce((a, i) => a + i.amount, 0);
   return { base, extra, total: base + extra, manual: manual != null };
 }
 
@@ -362,7 +362,8 @@ function balanceOf(k) {
     if ((x.src || 'main') === k) b -= x.amount;            // zaplaceno z tohoto účtu
     if (k === 'savings' && isSaving(x)) b += x.amount;     // výdaj v kategorii Spoření = převod na spořák
   }
-  if (k === 'main') { for (const i of S.extraIncomes) if (after(i)) b += i.amount; b += paydayCredits(a); }
+  for (const i of S.extraIncomes) if (after(i) && (i.src || 'main') === k) b += i.amount;   // mimořádný příjem na tento účet
+  if (k === 'main') b += paydayCredits(a);
   for (const t of S.transfers) if (after(t)) { if (t.from === k) b -= t.amount; if (t.to === k) b += t.amount; }
   return b;
 }
@@ -373,6 +374,7 @@ function fxBalance(cur) {
   let b = a.balance;
   for (const t of S.transfers) if (after(t) && t.from === 'fx:' + cur) b -= t.fxAmount;
   for (const x of S.expenses) if (after(x) && x.src === 'fx' && x.orig?.cur === cur) b -= x.orig.amount;
+  for (const i of S.extraIncomes) if (after(i) && i.src === 'fx' && i.orig?.cur === cur) b += i.orig.amount;
   return Math.round(b * 100) / 100;
 }
 const fxTxt = (v, cur) => v.toLocaleString('cs-CZ', { maximumFractionDigits: 2 }) + ' ' + cur;
@@ -705,6 +707,7 @@ function renderAdd() {
   const chip = $('#date-chip');
   chip.textContent = d === todayISO() ? 'Dnes' : fmtDay(d);
   chip.classList.toggle('on', d !== todayISO());
+  const di = $('#date-input'); di.max = todayISO(); if (document.activeElement !== di) di.value = d;
   const cur = S.settings.cur || 'CZK';
   const cc = $('#cur-chip'); cc.textContent = cur; cc.classList.toggle('on', cur !== 'CZK');
   $('#amount .cur').textContent = cur === 'CZK' ? 'Kč' : cur;
@@ -770,8 +773,17 @@ function renderAdd() {
     return `<button type="button" class="cat-btn ${left < 0 ? 'over' : ''}" data-cat="${c.id}">
       ${badge(c, 'em')}<span class="nm">${esc(c.name)}</span>
       <span class="lf">${sub}</span><span class="bar" style="width:${pct}%"></span></button>`;
-  }).join('');
-  $$('#cat-grid .cat-btn').forEach(b => b.onclick = () => {
+  }).join('') + (() => {
+    // mimořádný příjem – stejně jako výdaj: naťukat částku a ťuknout
+    const got = S.extraIncomes.filter(i => inPeriod(p, i.date) && i.src !== 'fx').reduce((a, i) => a + i.amount, 0);
+    return `<button type="button" class="cat-btn inc-btn" data-income><span class="badge em income">+</span><span class="nm">Příjem</span>
+      <span class="lf">${got ? `tento měsíc +${kc(got)}` : 'brigáda, vratka, dárek'}</span></button>`;
+  })();
+  $('#cat-grid [data-income]').onclick = () => {
+    if (!parseAmount()) { const a = $('#amount'); a.classList.remove('shake'); void a.offsetWidth; a.classList.add('shake'); return; }
+    const m = entryMoney(); if (m) addIncome(m, $('#desc').value.trim() || 'Příjem');
+  };
+  $$('#cat-grid .cat-btn[data-cat]').forEach(b => b.onclick = () => {
     const amt = parseAmount();
     if (!amt) { const a = $('#amount'); a.classList.remove('shake'); void a.offsetWidth; a.classList.add('shake'); return; }
     const c = cat(b.dataset.cat);
@@ -857,6 +869,20 @@ function addExpense(money, catId, desc) {
   const info = acc && !acc.ended ? (acc.todayLeft < 0 ? ` · dnes přes o ${kc(-acc.todayLeft)}` : ` · dnes ještě ${kc(acc.todayLeft)}`) : dl !== null ? (dl < 0 ? ` · dnes přes o ${kc(-dl)}` : ` · dnes zbývá ${kc(dl)}`) : (c.plan ? ` · zbývá ${kc(c.plan - (st.byCat[c.id] || 0))}` : '');
   toast(`Uloženo: ${esc(desc)} ${money.orig ? origTxt(money.orig) + ' = ' : ''}${kcx(amount)} → ${esc(c.name)}${info}`, {
     label: 'Zpět', fn: () => { S.expenses = S.expenses.filter(e => e.id !== x.id); save(); render(); },
+  });
+  render();
+}
+
+/* Mimořádný příjem z obrazovky Přidat: připíše se na účet zvolený nahoře (účet / hotovost / cizí hotovost). */
+function addIncome(money, desc) {
+  const x = { id: uid(), amount: money.czk, desc, ...(money.orig ? { orig: money.orig } : {}), date: entry.date || todayISO(), ts: Date.now(),
+    ...(entry.src === 'cash' || (entry.src === 'fx' && money.orig) ? { src: entry.src } : {}) };
+  S.extraIncomes.push(x); save();
+  entry.amount = ''; entry.date = null; entry.src = 'main'; $('#desc').value = '';
+  if (navigator.vibrate) navigator.vibrate(15);
+  const where = x.src === 'cash' ? 'hotovost' : x.src === 'fx' ? 'hotovost ' + money.orig.cur : 'účet';
+  toast(`Příjem: ${esc(desc)} +${money.orig ? origTxt(money.orig) + ' = ' : ''}${kcx(x.amount)} → ${where}`, {
+    label: 'Zpět', fn: () => { S.extraIncomes = S.extraIncomes.filter(e => e.id !== x.id); save(); render(); },
   });
   render();
 }
@@ -1009,7 +1035,7 @@ function renderHistory() {
     [...days].map(([d, xs]) => `<div class="day">
       <div class="day-head"><span>${fmtDay(d)}</span><span>${kcx(xs.filter(x => x.kind === 'ex').reduce((a, x) => a + x.amount, 0))}</span></div>
       ${xs.map(x => x.kind === 'in'
-        ? `<button type="button" class="tx income" data-in="${x.id}"><span class="badge em income">+</span><span class="mid"><div class="d">${esc(x.desc || 'Příjem')}</div><div class="c">Mimořádný příjem</div></span><span class="a">+${kcx(x.amount)}</span></button>`
+        ? `<button type="button" class="tx income" data-in="${x.id}"><span class="badge em income">+</span><span class="mid"><div class="d">${esc(x.desc || 'Příjem')}</div><div class="c">Mimořádný příjem${x.orig ? ' · ' + origTxt(x.orig) : ''}${x.src === 'cash' ? ' · hotově' : x.src === 'fx' ? ' · cizí hotovost' : ''}</div></span><span class="a">+${kcx(x.amount)}</span></button>`
         : `<button type="button" class="tx" data-ex="${x.id}">${badge(cat(x.catId), 'em')}<span class="mid"><div class="d">${esc(x.desc)}</div><div class="c">${esc(cat(x.catId)?.name || 'Smazaná kategorie')}${x.orig ? ' · ' + origTxt(x.orig) : ''}${x.src === 'cash' ? ' · hotově' : ''}</div></span><span class="a">${kcx(x.amount)}</span></button>`).join('')}
     </div>`).join('');
   $$('#hi-body [data-ex]').forEach(b => b.onclick = () => openExpenseSheet(b.dataset.ex));
@@ -2049,12 +2075,12 @@ $$('#keypad button').forEach(b => b.addEventListener('click', () => keypadPress(
 $$('[data-period]').forEach(b => b.onclick = () => { viewOffset = Math.min(0, viewOffset + +b.dataset.period); render(); });
 $('#open-settings').onclick = openSettings;
 $('#cur-chip').onclick = openCurrencySheet;
-$('#date-chip').onclick = () => {
-  const i = $('#date-input');
-  i.value = entry.date || todayISO(); i.max = todayISO();
-  if (i.showPicker) { try { i.showPicker(); return; } catch {} }
-  i.focus(); i.click();
-};
+/* Pole pro datum leží neviditelně přes čip „Dnes“ – klepnutí ho trefí přímo a otevře systémový výběr data
+   (na iPhonu showPicker() u skrytého pole nic neudělá). Na počítači kliknutí do pole kalendář samo neotevře. */
+$('#date-input').addEventListener('click', e => {
+  if (matchMedia('(pointer: coarse)').matches) return;
+  try { e.target.showPicker?.(); } catch {}
+});
 $('#date-input').onchange = e => { entry.date = e.target.value && e.target.value !== todayISO() ? e.target.value : null; renderAdd(); };
 $('#desc').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
 $('#desc').addEventListener('input', syncClear);

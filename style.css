@@ -477,3 +477,14 @@ body::after { content: ""; position: fixed; left: 0; right: 0; bottom: 0; z-inde
   height: calc(var(--bar-h) + var(--bar-gap) + 44px);
   background: linear-gradient(to bottom, color-mix(in srgb, var(--bg) 0%, transparent), color-mix(in srgb, var(--bg) 85%, transparent) 45%, var(--bg) 75%); }
 html .toast { bottom: calc(var(--bar-h) + var(--bar-gap) + 14px); }
+
+/* dlaždice Příjem v mřížce kategorií */
+.cat-btn.inc-btn { border-style: dashed; border-color: color-mix(in srgb, var(--good) 45%, var(--line)); }
+.cat-btn.inc-btn .nm { color: var(--good); }
+
+/* čip „Dnes“: skutečné pole pro datum leží neviditelně přes něj, klepnutí otevře systémový výběr data */
+.date-pick { position: relative; display: inline-flex; flex: 0 0 auto; }
+.date-pick input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0;
+  opacity: 0.011; font-size: 16px; -webkit-appearance: none; appearance: none; background: transparent; color: transparent; cursor: pointer; z-index: 1; }
+.date-pick input::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.date-pick .chip { display: inline-block; line-height: normal; }
