@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.37.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.38.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* Stavový řádek je ve stylu „default“ (ne black-translucent): iOS 26 jinak v aplikaci na ploše
@@ -484,6 +484,7 @@ function replanFromAccount(lock = null) {
     under.forEach(c => { setRem(c, 0); budget -= used(c); });
     free = free.filter(c => !under.includes(c));
   }
+  for (const c of cats) c.plan = Math.max(c.plan, expMin(c, st));   // zaokrouhlení nesmí spadnout pod očekávané výdaje
   save();
   const changed = old.filter(([id, v]) => cat(id).plan !== v).length;
   if (changed) labelPlan(recordPlan('', S.categories.map(c => { const o = old.find(([id]) => id === c.id); return [c.id, o ? o[1] : c.plan, c.w ?? null]; })), 'Přepočet podle stavu účtu');
@@ -521,6 +522,36 @@ function absorbRest() {
   const t = restTarget(); if (!t) return;
   const others = activeCats().filter(c => c.id !== t.id).reduce((a, c) => a + c.plan, 0);
   t.plan = Math.max(expMin(t), Math.round((periodIncome(period(0)).total - others) / 10) * 10);
+}
+/* Rozpočet kategorie nesmí klesnout pod její očekávané výdaje (minimum). Když nový / dražší očekávaný výdaj
+   minimum zvedne, kategorie se navýší a rozdíl se vezme stejně jako při ruční úpravě: z kategorie „Co zbyde, jde do“
+   (bez stavu účtu se dopočítá z příjmu); když tam nestačí, přeplánuje se podle stavu účtu.
+   Volá se při každém vykreslení, takže platí pro přidání, úpravu, zaplacení i pravidelné platby. */
+function enforceMins() {
+  const st = stats(period(0)), acc = accountStatus(), accMode = acc && !acc.ended, t = restTarget();
+  const raised = [];
+  let replan = false;
+  for (const c of activeCats()) {
+    const mn = expMin(c, st);
+    if (c.plan >= mn) continue;
+    const diff = mn - c.plan;
+    c.plan = mn; raised.push(c);
+    if (!accMode || (t && t.id === c.id)) continue;
+    if (!t) { replan = true; continue; }
+    const take = Math.max(0, Math.min(diff, t.plan - expMin(t, st)));
+    t.plan -= take;
+    if (take < diff) replan = true;
+  }
+  if (!raised.length) return null;
+  if (!accMode) absorbRest(); else if (replan) replanFromAccount();
+  save();
+  const via = t && !raised.includes(t) ? ` · ${esc(t.name)} ${kc(t.plan)}` : '';
+  return `Očekávané výdaje: ${raised.map(c => `${esc(c.name)} navýšeno na ${kc(c.plan)}`).join(', ')}${via}`;
+}
+/* zpráva počká, až zmizí jiný toast (např. „Zaplaceno … Zpět“), ať ho nepřepíše */
+function toastWhenFree(msg) {
+  if ($('#toast').classList.contains('show')) return setTimeout(() => toastWhenFree(msg), 600);
+  toast(msg);
 }
 function setPlanManually(c, v) {
   const old = c.plan;
@@ -647,6 +678,8 @@ function show(v) {
   $('#app').scrollTop = 0;
 }
 function render() {
+  const raised = enforceMins();
+  if (raised) toastWhenFree(raised);
   ({ add: renderAdd, overview: renderOverview, history: renderHistory, stats: renderStats, plan: renderPlan })[view]();
 }
 
