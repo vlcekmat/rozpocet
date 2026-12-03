@@ -5,7 +5,7 @@
    Data jsou uložená jen v tomto zařízení (localStorage).
    ========================================================= */
 
-const APP_VERSION = '1.36.0';   // při změně uprav i sw.js a ?v= v index.html
+const APP_VERSION = '1.37.0';   // při změně uprav i sw.js a ?v= v index.html
 const KEY = 'rozpocet.v1';
 
 /* Stavový řádek je ve stylu „default“ (ne black-translucent): iOS 26 jinak v aplikaci na ploše
@@ -733,8 +733,8 @@ function renderAdd() {
   const today = todayISO();
   const due = [...S.expected].sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'));
   $('#due').innerHTML = due.length ? `<div class="due-head small muted">Čeká na zaplacení – ťukni po zaplacení</div><div class="quick">${due.map(x => {
-    const late = x.date && x.date <= today;
-    return `<button type="button" class="due-btn ${late ? 'late' : ''}" data-due="${x.id}"><i class="dot" style="--c:${colorOf(cat(x.catId))}"></i>${esc(x.desc)} <b>${kc(expAmount(x))}</b>${x.date ? `<span class="when">${x.date < today ? 'po splatnosti' : x.date === today ? 'dnes' : fmtDate(x.date)}</span>` : ''}</button>`;
+    const cls = !x.date ? '' : x.date < today ? 'late' : x.date === today ? 'today' : '';
+    return `<button type="button" class="due-btn ${cls}" data-due="${x.id}"><i class="dot" style="--c:${colorOf(cat(x.catId))}"></i>${esc(x.desc)} <b>${kc(expAmount(x))}</b>${x.date ? `<span class="when">${x.date < today ? 'po splatnosti' : x.date === today ? 'dnes' : fmtDate(x.date)}</span>` : ''}</button>`;
   }).join('')}</div>` : '';
   $$('#due [data-due]').forEach(b => b.onclick = () => {
     if (!parseAmount()) return payExpected(b.dataset.due);
@@ -1096,7 +1096,7 @@ function renderPlan() {
     <div class="card">
       <h2>Očekávané výdaje</h2>
       ${S.expected.length ? S.expected.map(x => `<div class="plan-row" style="grid-template-columns:1fr auto auto">
-        <button type="button" class="nm" data-exp-edit="${x.id}">${esc(x.desc)}<div class="sub"><span class="${x.date && x.date < todayISO() ? 'warn' : ''}">${x.date && x.date < todayISO() ? 'po splatnosti' : 'čeká na zaplacení'}</span>${x.date ? ' · ' + fmtDate(x.date) : ''} · ${x.orig ? origTxt(x.orig) + ' ≈ ' : ''}${kc(expAmount(x))}${x.recurringId ? ' · pravidelná' : ''}</div></button>
+        <button type="button" class="nm" data-exp-edit="${x.id}">${esc(x.desc)}<div class="sub">${x.date === todayISO() ? '<span class="today-tag">dnes</span>' : `<span class="${x.date && x.date < todayISO() ? 'warn' : ''}">${x.date && x.date < todayISO() ? 'po splatnosti' : 'čeká na zaplacení'}</span>`}${x.date ? ' · ' + fmtDate(x.date) : ''} · ${x.orig ? origTxt(x.orig) + ' ≈ ' : ''}${kc(expAmount(x))}${x.recurringId ? ' · pravidelná' : ''}</div></button>
         <button type="button" class="chip" data-exp-paid="${x.id}">Zaplatit</button>
         <button type="button" class="icon-btn" style="font-size:20px" data-exp-del="${x.id}" aria-label="Odebrat">×</button></div>`).join('')
         : '<p class="small muted" style="margin:0">Nájem, předplatné, dárek… cokoli, co tě ještě čeká, než přijdou další peníze.</p>'}
